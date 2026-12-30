@@ -133,7 +133,10 @@ def test_worker_prefill_prefix_tokens_opt_in_and_async_prefill_loop():
     runtime_model = SimpleNamespace(runtime=SimpleNamespace(device="cpu"))
 
     # Default executor does not populate prefix_token_ids.
-    worker.executor = SimpleNamespace(supports_device_embedding=True)
+    worker.executor = SimpleNamespace(
+        supports_device_embedding=True,
+        requires_prefill_prefix_tokens=False,
+    )
     batch_default = worker._make_prefill_batch([pr], runtime_model)
     assert batch_default.prefix_token_ids == {}
 

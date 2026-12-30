@@ -14,13 +14,14 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from pypto_serving.model.model_family import detect_model_family
 from pypto_serving.model.registry import (
+    ModelRegistration,
     discover_registrations,
-    get_cache_offload_hook,
     is_registered_parser,
     parser_supports_tool_calls,
     resolve_chat_kwargs_resolver,
@@ -34,20 +35,17 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 def test_discovery_finds_registered_models_without_heavy_imports():
     script = (
         "import sys; "
-        "from pypto_serving.model.registry import discover_registrations, loader_registrations; "
-        "regs = discover_registrations(); "
-        "loaders = loader_registrations(); "
+        "import pypto_serving.model.registry as reg; "
+        "assert 'pypto_serving.serving.sampling.capabilities' not in sys.modules; "
+        "regs = reg.discover_registrations(); "
+        "loaders = reg.loader_registrations(); "
         "assert 'torch' not in sys.modules; "
         "assert 'pypto_serving.model.deepseek_v41.weight_loader' not in sys.modules; "
         "assert 'pypto_serving.model.deepseek_v41.weight_spec' not in sys.modules; "
         "print(','.join(r.name for r in regs)); "
         "print(','.join(r.name for r in loaders))"
     )
-    out = subprocess.check_output(
-        [sys.executable, "-c", script],
-        cwd=REPO_ROOT,
-        text=True,
-    ).splitlines()
+    out = subprocess.check_output([sys.executable, "-c", script], cwd=REPO_ROOT, text=True).splitlines()
     discovered = set(out[0].split(","))
     assert {
         "deepseek_v41",
@@ -79,16 +77,10 @@ def test_model_loader_init_and_strict_v41_format_check(tmp_path):
     from pypto_serving.model.model_loader import ModelLoader
 
     loader = ModelLoader()
-
     a3_dir = tmp_path / "a3"
     a3_dir.mkdir()
     (a3_dir / "config.json").write_text(
-        json.dumps(
-            {
-                "model_type": "deepseek_v41",
-                "quantization_config": {"model_quant_type": "W8A8_DYNAMIC"},
-            }
-        ),
+        json.dumps({"model_type": "deepseek_v41", "quantization_config": {"model_quant_type": "W8A8_DYNAMIC"}}),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="deepseek_v41_a3"):
@@ -107,28 +99,14 @@ def test_detect_model_family_priority_and_fallback():
     assert detect_model_family({"architectures": ["Glm5NextForConditionalGeneration"]}) == "glm53"
     assert detect_model_family({"model_type": "deepseek_v4"}) == "deepseek_v4"
     assert detect_model_family({"model_type": "qwen3_8"}) == "qwen3_8_27b"
-    assert (
-        detect_model_family(
-            {
-                "model_type": "qwen3_5",
-                "hidden_size": 5120,
-                "num_hidden_layers": 64,
-                "num_attention_heads": 24,
-                "linear_num_value_heads": 48,
-            }
-        )
-        == "qwen3_8_27b"
-    )
-    assert (
-        detect_model_family(
-            {
-                "model_type": "qwen3_5",
-                "hidden_size": 1024,
-                "num_hidden_layers": 24,
-            }
-        )
-        == "qwen3_5_0_8b"
-    )
+    assert detect_model_family({
+        "model_type": "qwen3_5",
+        "hidden_size": 5120,
+        "num_hidden_layers": 64,
+        "num_attention_heads": 24,
+        "linear_num_value_heads": 48,
+    }) == "qwen3_8_27b"
+    assert detect_model_family({"model_type": "qwen3_5", "hidden_size": 1024, "num_hidden_layers": 24}) == "qwen3_5_0_8b"
     assert detect_model_family({"model_type": "qwen3"}) == "qwen"
     assert detect_model_family({}) == "qwen"
 
@@ -167,21 +145,11 @@ def test_qwen38_tokenizer_deliberately_has_no_adapter():
     assert resolve_tokenizer_adapter_cls({"model_type": "qwen2"}) is None
 
 
-def test_select_model_across_families_and_speculative_rejection():
+def test_select_model_rejects_unknown_family_and_unsupported_speculation():
     from pypto_serving.model.serving_config import select_model
 
-    v41_a5 = select_model("deepseek_v41", None, None, platform="a5")
-    assert v41_a5.default_temperature == 1.0
-    assert v41_a5.default_chat_max_new_tokens_to_max_len is True
-
-    v41_a3 = select_model("deepseek_v41", {"method": "dspark", "num_speculative_tokens": 5}, None, platform="a2a3")
-    assert v41_a3.num_speculative_tokens == 5
-    assert v41_a3.default_temperature == 1.0
-
-    dspark = select_model("deepseek_v4", {"method": "dspark", "num_speculative_tokens": 7}, None, platform="a2a3")
-    assert dspark.num_speculative_tokens == 7
-    assert dspark.supports_eplb is True
-
+    with pytest.raises(ValueError, match="Unknown model family"):
+        select_model("nonexistent_family", None, None)
     with pytest.raises(ValueError, match="not supported"):
         select_model("qwen", {"method": "dspark", "num_speculative_tokens": 5}, None)
 
@@ -199,31 +167,6 @@ def test_parser_and_chat_kwargs_registry_entries():
     assert resolve_chat_kwargs_resolver("qwen3") is None
 
 
-def test_cache_offload_hooks_registered():
-    v41_hook = get_cache_offload_hook("PyptoDeepSeekV41Executor")
-    a3_hook = get_cache_offload_hook("PyptoDeepSeekV41A3Executor")
-    dspark_hook = get_cache_offload_hook("PyptoDeepSeekV4DSparkExecutor")
-    assert v41_hook is not None and v41_hook.prefix_cacheable_only is True and not v41_hook.chain_previous
-    assert a3_hook is not None and a3_hook.prefix_cacheable_only is True and not a3_hook.chain_previous
-    assert dspark_hook is not None and dspark_hook.chain_previous is True
-    assert dspark_hook.executor_kwarg == "runner_extension_factory"
-    assert get_cache_offload_hook("PyptoQwen14BExecutor") is None
-
-
-def test_glm53_tokenizer_reads_generation_config_eos_ids(tmp_path, monkeypatch):
-    from pypto_serving.model.glm53.encoding import Glm53TokenizerAdapter
-    from pypto_serving.model.tokenizer import TransformersTokenizerAdapter
-
-    (tmp_path / "generation_config.json").write_text(json.dumps({"eos_token_id": [151329, 151336]}))
-    monkeypatch.setattr(
-        TransformersTokenizerAdapter,
-        "from_tokenizer_file",
-        classmethod(lambda cls, _model_dir: cls(tokenizer=object())),
-    )
-    adapter = Glm53TokenizerAdapter.from_tokenizer_file(str(tmp_path))
-    assert adapter.eos_token_ids == (151329, 151336)
-
-
 def test_all_executors_and_pd_adapters_have_valid_lazy_target_format():
     for reg in discover_registrations():
         if reg.executor_target is not None:
@@ -232,3 +175,33 @@ def test_all_executors_and_pd_adapters_have_valid_lazy_target_format():
             assert ":" in reg.pd_adapter_target
         if reg.cache_offload is not None:
             assert ":" in reg.cache_offload.factory_target
+
+
+@pytest.mark.parametrize("field,dup_value,match", [
+    ("executor_cls", "DupExecutor", "Duplicate executor_cls registration"),
+    ("parser_id", "dup_parser", "Duplicate parser_id registration"),
+])
+def test_duplicate_executor_or_parser_registration_rejected(monkeypatch, tmp_path, field, dup_value, match):
+    import pypto_serving.model.registry as registry
+
+    for idx in ("a", "b"):
+        pkg = tmp_path / f"fam_{idx}"
+        pkg.mkdir()
+        (pkg / "registration.py").write_text("", encoding="utf-8")
+
+    fake_modules = {
+        "pypto_serving.model.fam_a.registration": SimpleNamespace(
+            REGISTRATION=ModelRegistration(name="fam_a", family="fam_a", **{field: dup_value})
+        ),
+        "pypto_serving.model.fam_b.registration": SimpleNamespace(
+            REGISTRATION=ModelRegistration(name="fam_b", family="fam_b", **{field: dup_value})
+        ),
+    }
+    monkeypatch.setattr(registry, "__file__", str(tmp_path / "registry.py"))
+    monkeypatch.setattr(registry.importlib, "import_module", fake_modules.__getitem__)
+    registry.discover_registrations.cache_clear()
+    try:
+        with pytest.raises(ValueError, match=match):
+            registry.discover_registrations()
+    finally:
+        registry.discover_registrations.cache_clear()

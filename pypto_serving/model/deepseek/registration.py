@@ -13,6 +13,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from pypto_serving.model.registry import ModelRegistration, read_model_config
+from pypto_serving.serving.sampling.capabilities import SamplingCapabilities
+
+
+def _sampling_capabilities(num_speculative_tokens: int) -> SamplingCapabilities:
+    # The V4 MTP fused sampler does not yet accept a stop-token mask.
+    return SamplingCapabilities(honor_min_tokens=num_speculative_tokens == 0)
 
 
 def is_deepseek_v4_config(config_data: dict[str, object]) -> bool:
@@ -50,4 +56,6 @@ REGISTRATION = ModelRegistration(
     parser_target="pypto_serving.serving.reasoning.parser:create_deepseek_v4_parser",
     parser_supports_tool_calls=True,
     chat_kwargs_target="pypto_serving.model.deepseek.encoding:resolve_chat_kwargs",
+    requires_homogeneous_prefill_decode=True,
+    sampling_capabilities=_sampling_capabilities,
 )

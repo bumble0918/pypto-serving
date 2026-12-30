@@ -29,6 +29,7 @@ from pypto_serving.config.types import (
     RuntimeModel,
     SamplingParams,
 )
+from pypto_serving.model.common.executor.executor import ModelExecutor
 from pypto_serving.model.deepseek_v41.dspark_resources import (
     _DECODE_PIPELINE_SLOTS,
     _STATE_ENGRAM_HISTORY_START,
@@ -489,7 +490,7 @@ class _StubPending:
     fail: bool = False
 
 
-class _StubV41ZosExecutor:
+class _StubV41ZosExecutor(ModelExecutor):
     """Minimal V4.1 DSpark ZOS executor for exercising WorkerProcess._pipelined_busy_loop."""
 
     supports_device_sampling = True
@@ -500,6 +501,7 @@ class _StubV41ZosExecutor:
     supports_async_decode_reclaim = True
 
     def __init__(self, k: int):
+        super().__init__()
         self.k = k
         self.lookup_calls = 0
         self.prepared_slots: list[int] = []
@@ -555,6 +557,12 @@ class _StubV41ZosExecutor:
     def run_prepared_decode(self, model, batch, prepared) -> DecodeResult:
         pending = self.dispatch_prepared_decode(model, batch, prepared)
         return self.reclaim_prepared_decode(pending)
+
+    def run_prefill(self, model, batch):
+        raise AssertionError("unexpected serial prefill")
+
+    def run_decode(self, model, batch):
+        raise AssertionError("unexpected serial decode")
 
     def release_finished_requests(self, request_ids):
         self.released.append(tuple(request_ids))

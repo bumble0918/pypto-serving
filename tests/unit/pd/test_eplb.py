@@ -85,7 +85,9 @@ def compute_worker(transfer, name, events, *, fail=False):
     worker._services.extension = SimpleNamespace(transfer=transfer)
     worker.executor = SimpleNamespace(eplb_enabled=True,
         eplb_config=EplbConfig(maintenance_timeout_seconds=2),
-        take_ready_eplb_plan=lambda _: name, validate_eplb_plan=lambda *_: None)
+        take_ready_eplb_plan=lambda _: name, validate_eplb_plan=lambda *_: None,
+        defer_eplb_plan=lambda *_: None, eplb_plan_is_current=lambda *_: True,
+        record_eplb_pause=lambda *_: None)
     def install(*_args):
         assert not transfer.gate.permits
         events.append(name)

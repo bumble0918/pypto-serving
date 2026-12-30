@@ -22,6 +22,7 @@ class SamplingCapabilities:
     supports_top_k: bool = True
     supports_stochastic_speculation: bool = False
     constraint_mode: Literal["none", "host", "device"] = "none"
+    constraint_unavailable_reason: str | None = None
 
     def stop_mask_on_device(self, phase: Literal["prefill", "decode"]) -> bool:
         return getattr(self, f"{phase}_stop_mask") == "device"
@@ -34,29 +35,11 @@ class SamplingCapabilities:
 
 
 def sampling_capabilities(executor_cls: str, num_speculative_tokens: int) -> SamplingCapabilities:
-    """Declare the stop-mask path for each serving executor configuration."""
-    if executor_cls == "PyptoDeepSeekV4DSparkExecutor":
-        return SamplingCapabilities(
-            prefill_stop_mask="device", decode_stop_mask="device", constraint_mode="device",
-        )
-    if executor_cls == "PyptoDeepSeekV4Executor":
-        # The V4 MTP fused sampler does not yet accept a stop-token mask.
-        return SamplingCapabilities(honor_min_tokens=num_speculative_tokens == 0)
-    if executor_cls in ("PyptoDeepSeekV41Executor", "PyptoDeepSeekV41A3Executor"):
-        return SamplingCapabilities(
-            honor_min_tokens=num_speculative_tokens == 0,
-            top_p_on_device=True,
-            supports_top_k=False,
-            supports_stochastic_speculation=num_speculative_tokens > 0,
-            constraint_mode=(
-                "host"
-                if (
-                    executor_cls == "PyptoDeepSeekV41A3Executor"
-                    or num_speculative_tokens == 0
-                )
-                else "none"
-            ),
-        )
-    if executor_cls in ("PyptoQwen14BExecutor", "PyptoGlm53Executor", "PyptoQwen38Executor"):
-        return SamplingCapabilities()
-    raise ValueError(f"sampling capabilities are not declared for {executor_cls!r}")
+    """Resolve the sampling capabilities registered for ``executor_cls``."""
+    from pypto_serving.model.registry import find_registration_by_executor
+
+    reg = find_registration_by_executor(executor_cls)
+    if reg is None or reg.sampling_capabilities is None:
+        raise ValueError(f"sampling capabilities are not declared for {executor_cls!r}")
+    declared = reg.sampling_capabilities
+    return declared(num_speculative_tokens) if callable(declared) else declared

@@ -769,3 +769,17 @@ def test_cache_groups_accept_the_rounded_compilation_capacity():
     scheduler = kernel_api.build_glm53_cache_group_specs(8192, budget, tp_size=8)
     runner = kernel_api.build_glm53_cache_group_specs(8192, capacity, tp_size=8)
     assert scheduler == runner
+
+
+def test_glm53_tokenizer_reads_generation_config_eos_ids(tmp_path, monkeypatch):
+    from pypto_serving.model.glm53.encoding import Glm53TokenizerAdapter
+    from pypto_serving.model.tokenizer import TransformersTokenizerAdapter
+
+    (tmp_path / "generation_config.json").write_text(json.dumps({"eos_token_id": [151329, 151336]}))
+    monkeypatch.setattr(
+        TransformersTokenizerAdapter,
+        "from_tokenizer_file",
+        classmethod(lambda cls, _model_dir: cls(tokenizer=object())),
+    )
+    adapter = Glm53TokenizerAdapter.from_tokenizer_file(str(tmp_path))
+    assert adapter.eos_token_ids == (151329, 151336)

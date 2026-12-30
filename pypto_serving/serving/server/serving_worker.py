@@ -263,11 +263,7 @@ class WorkerProcess:
 
             self._page_size = loaded.runtime_model.runtime.page_size
 
-            register_model = getattr(self.executor, "register_model", None)
-            if callable(register_model):
-                num_pages = register_model(self.config.model_id, self.model_record)
-            else:
-                raise RuntimeError("Executor has no register_model method")
+            num_pages = self.executor.register_model(self.config.model_id, self.model_record)
 
             if self.config.resolve_runtime_config().kv_offload_bytes:
                 from pypto_serving.serving.memory.tiering.integration import initialize_loaded
@@ -307,7 +303,7 @@ class WorkerProcess:
         async_enabled = bool(config is not None and config.resolve_async_scheduling())
         with defer_full_gc() as self._idle_gc_threshold:
             if async_enabled and executor is not None and (
-                executor.supports_async_decode_prepare or getattr(executor, "supports_async_prefill_reclaim", False)
+                executor.supports_async_decode_prepare or executor.supports_async_prefill_reclaim
             ):
                 self._pipelined_busy_loop()
             else:
@@ -506,7 +502,7 @@ class WorkerProcess:
                 owned_slot = None
                 if (
                     isinstance(cmd, StepCommand)
-                    and ((cmd.prefill_requests and getattr(self.executor, "supports_async_prefill_reclaim", False))
+                    and ((cmd.prefill_requests and self.executor.supports_async_prefill_reclaim)
                          or (cmd.decode_requests and self.executor.supports_device_decode_embedding))
                 ):
                     # Every writer must own its slot, including the decode
@@ -593,7 +589,7 @@ class WorkerProcess:
                 defer_finished_release = bool(
                     split_decode and self._can_defer_finished_release_for_batch(cmd, prepared)
                 )
-                if (getattr(self.executor, "supports_async_decode_reclaim", False)
+                if (self.executor.supports_async_decode_reclaim
                         and not split_decode):
                     with self._pending_decode_condition:
                         prior = list(self._pending_decode_request_counts)
@@ -639,9 +635,9 @@ class WorkerProcess:
                         wait_for_scratch()
                     finally:
                         wait_for_scratch = None
-                elif cmd.prefill_requests and (not split_prefill or getattr(
-                    self.executor, "prefill_tail_requires_reclaim_before_dispatch", False
-                )):
+                elif cmd.prefill_requests and (
+                    not split_prefill or self.executor.prefill_tail_requires_reclaim_before_dispatch
+                ):
                     with self._pending_decode_condition:
                         prior_requests = tuple(self._pending_prefill_request_counts)
                     self._wait_for_pending_prefill_reclaims(prior_requests)
@@ -666,7 +662,7 @@ class WorkerProcess:
                     wait_for_scratch = getattr(pending, "wait_for_scratch", None)
                     if (
                         prepared.prefill_batch.has_terminal_chunk
-                        and not getattr(self.executor, "supports_deferred_prefill_finalize", False)
+                        and not self.executor.supports_deferred_prefill_finalize
                     ):
                         pending_terminal_prefill_ids = tuple(
                             pr.request_id for pr in cmd.prefill_requests
@@ -874,7 +870,7 @@ class WorkerProcess:
         return True
 
     def _maintain_eplb(self, output_work_queue: queue.Queue[object] | None = None) -> None:
-        if getattr(self.executor, "eplb_enabled", False) is not True:
+        if not self.executor.eplb_enabled:
             return
         model = self.model_record.runtime_model
         plan = self.executor.take_ready_eplb_plan(model)
@@ -882,8 +878,8 @@ class WorkerProcess:
             return
         self._eplb_attempt += 1
         pause_started = perf_counter()
-        settings = getattr(self.executor, "eplb_config", None)
-        deadline = pause_started + getattr(settings, "maintenance_timeout_seconds", 1.0)
+        settings = self.executor.eplb_config
+        deadline = pause_started + (settings.maintenance_timeout_seconds if settings is not None else 1.0)
         services = getattr(self, "_services", None)
         config = getattr(self, "config", None)
         role = getattr(config, "executor_kwargs", {}).get("execution_role", "mixed")
@@ -896,9 +892,7 @@ class WorkerProcess:
         outcome = "failed"
 
         def defer():
-            operation = getattr(self.executor, "defer_eplb_plan", None)
-            if callable(operation):
-                operation(model, plan)
+            self.executor.defer_eplb_plan(model, plan)
 
         try:
             if output_work_queue is not None:
@@ -920,8 +914,7 @@ class WorkerProcess:
                     outcome = "deferred_kv"
                     defer()
                     return
-            current = getattr(self.executor, "eplb_plan_is_current", None)
-            if callable(current) and not current(model, plan):
+            if not self.executor.eplb_plan_is_current(model, plan):
                 outcome = "rejected_at_install"
                 return
             # apply rechecks the base and quiescence immediately before writing.
@@ -949,9 +942,7 @@ class WorkerProcess:
                         ((maintenance_started or resumed) - pause_started) * 1000,
                         (resumed - maintenance_started) * 1000 if maintenance_started is not None else 0,
                         pause * 1000)
-        record_pause = getattr(self.executor, "record_eplb_pause", None)
-        if callable(record_pause):
-            record_pause(model, plan, pause)
+        self.executor.record_eplb_pause(model, plan, pause)
 
     def _track_pending_decode_requests(self, requests: list[DecodeRequest]) -> None:
         """Retain request lifecycle state until this decode is reclaimed."""
@@ -1020,13 +1011,13 @@ class WorkerProcess:
             prepared is not None and prepared.error is None
             and prepared.prefill_prepared is not None and prepared.prefill_batch is not None
             and cmd.prefill_requests and not cmd.decode_requests
-            and bool(getattr(self.executor, "supports_async_prefill_reclaim", False))
+            and self.executor.supports_async_prefill_reclaim
         ):
             return False
         batch = prepared.prefill_batch
         if not batch.has_terminal_chunk:
             return True
-        if not bool(getattr(self.executor, "supports_async_terminal_prefill", False)):
+        if not self.executor.supports_async_terminal_prefill:
             return False
         self._bind_prefill_sampling(batch, cmd.prefill_requests)
         return bool(
@@ -1048,9 +1039,7 @@ class WorkerProcess:
                         work.batch,
                         self.model_record.runtime_model,
                         new_tokens,
-                        defer_finalize_copy=bool(
-                            getattr(self.executor, "supports_deferred_prefill_finalize", False)
-                        ),
+                        defer_finalize_copy=self.executor.supports_deferred_prefill_finalize,
                     )
                     for req_id, tokens in new_tokens.items():
                         if tokens:
@@ -1073,7 +1062,7 @@ class WorkerProcess:
             and prepared.batch is not None
             and cmd.decode_requests
             and not cmd.prefill_requests
-            and bool(getattr(self.executor, "supports_async_decode_reclaim", False))
+            and self.executor.supports_async_decode_reclaim
             and (not cmd.new_requests or self._can_overlap_decode_join(cmd, prepared))
         )
 
@@ -1086,25 +1075,19 @@ class WorkerProcess:
             cmd.finished_request_ids
             and prepared is not None
             and prepared.batch is not None
-            and bool(getattr(self.executor, "supports_async_finished_release", False))
+            and self.executor.supports_async_finished_release
         ):
             return False
         active_decode_ids = {request.request_id for request in cmd.decode_requests}
         if any(request_id in active_decode_ids for request_id in cmd.finished_request_ids):
             return False
-        can_defer = getattr(self.executor, "can_defer_finished_release", None)
-        if callable(can_defer):
-            return bool(can_defer(cmd.finished_request_ids, prepared.batch))
-        return True
+        return bool(self.executor.can_defer_finished_release(cmd.finished_request_ids, prepared.batch))
 
     def _can_overlap_decode_join(self, cmd, prepared):
         # A pure join consumes the imported seed and cannot alias an older
         # registration. When finished_request_ids are also present, allow
         # overlap only if the IDs are disjoint and finished release can also be
         # deferred to the FIFO output lane.
-        allow = getattr(self.executor, "can_overlap_decode_join", None)
-        if not callable(allow):
-            return False
         if cmd.finished_request_ids:
             new_ids = {item.request_id for item in cmd.new_requests}
             if any(rid in new_ids for rid in cmd.finished_request_ids):
@@ -1114,7 +1097,7 @@ class WorkerProcess:
         with self._pending_decode_condition:
             if any(item.request_id in self._pending_decode_request_counts for item in cmd.new_requests):
                 return False
-        return allow(prepared.prepared, prepared.batch, cmd.new_requests)
+        return bool(self.executor.can_overlap_decode_join(prepared.prepared, prepared.batch, cmd.new_requests))
 
     def _can_defer_finished_release(
         self,
@@ -1353,9 +1336,7 @@ class WorkerProcess:
         if not request_ids:
             return []
         released = []
-        release_finished = getattr(self.executor, "release_finished_requests", None)
-        if callable(release_finished):
-            release_finished(request_ids)
+        self.executor.release_finished_requests(request_ids)
         for req_id in request_ids:
             if expected_cache_entries is not None:
                 expected = expected_cache_entries.get(req_id, _MISSING_REQUEST)
@@ -1403,13 +1384,13 @@ class WorkerProcess:
                 if prepared_decode is not None and prepared_decode.error is not None:
                     raise RuntimeError(prepared_decode.error)
                 max_prefill_batch = self.executor.max_prefill_batch_size
-                max_prefill_tokens = getattr(self.executor, "max_prefill_tokens", None)
+                max_prefill_tokens = self.executor.max_prefill_tokens
                 if prepared_decode is not None and prepared_decode.prefill_prepared is not None:
                     # One already packed terminal (possibly mixed-length) prefill.
                     self._batch_prefill(cmd.prefill_requests, runtime_model, new_tokens,
                                         prefill_slot=prepared_decode.buffer_slot, prepared=prepared_decode)
                 elif max_prefill_batch is None and max_prefill_tokens is None:
-                    if prepared_decode is not None and getattr(self.executor, "supports_async_prefill_reclaim", False):
+                    if prepared_decode is not None and self.executor.supports_async_prefill_reclaim:
                         self._batch_prefill(cmd.prefill_requests, runtime_model, new_tokens,
                                             prefill_slot=prepared_decode.buffer_slot)
                     else:
@@ -1420,15 +1401,11 @@ class WorkerProcess:
                     for chunk in self._partitioned_prefill_chunks(
                         cmd.prefill_requests,
                         max_prefill_batch,
-                        max_requests_per_partition=getattr(
-                            self.executor, "max_prefill_requests_per_partition", 1
-                        ),
-                        max_tokens_per_partition=getattr(
-                            self.executor, "max_prefill_tokens_per_partition", None
-                        ),
+                        max_requests_per_partition=self.executor.max_prefill_requests_per_partition,
+                        max_tokens_per_partition=self.executor.max_prefill_tokens_per_partition,
                         max_tokens=max_prefill_tokens,
                     ):
-                        if prepared_decode is not None and getattr(self.executor, "supports_async_prefill_reclaim", False):
+                        if prepared_decode is not None and self.executor.supports_async_prefill_reclaim:
                             self._batch_prefill(chunk, runtime_model, new_tokens,
                                                 prefill_slot=prepared_decode.buffer_slot)
                         else:
@@ -1549,7 +1526,7 @@ class WorkerProcess:
             cache_partitions=[pr.cache_partition for pr in scheduled],
         )
 
-        if getattr(self.executor, "requires_prefill_prefix_tokens", False):
+        if self.executor.requires_prefill_prefix_tokens:
             batch.prefix_token_ids = {
                 pr.request_id: tuple(self._req_cache[pr.request_id].prompt_token_ids[:pr.num_computed_tokens])
                 for pr in scheduled
@@ -1606,7 +1583,7 @@ class WorkerProcess:
                 prefill_result = self.executor.run_prefill_in_slot(
                     runtime_model, batch, buffer_slot=prepared.buffer_slot, prepared=prepared.prefill_prepared,
                 )
-            elif prefill_slot is not None and getattr(self.executor, "supports_async_prefill_reclaim", False):
+            elif prefill_slot is not None and self.executor.supports_async_prefill_reclaim:
                 prefill_result = self.executor.run_prefill_in_slot(
                     runtime_model, batch, buffer_slot=prefill_slot,
                 )
@@ -1708,17 +1685,18 @@ class WorkerProcess:
     ) -> _PreparedDecodeWork | None:
         """Prepare prefill or decode metadata before FIFO dispatch."""
         if cmd.prefill_requests:
-            if getattr(getattr(self, "executor", None), "supports_async_prefill_reclaim", False):
+            executor = getattr(self, "executor", None)
+            if executor is not None and executor.supports_async_prefill_reclaim:
                 if buffer_slot is None:
                     buffer_slot = cmd.step_id % _DECODE_PIPELINE_SLOTS
                 scheduled = cmd.prefill_requests
-                max_batch = self.executor.max_prefill_batch_size
-                max_tokens = getattr(self.executor, "max_prefill_tokens", None)
+                max_batch = executor.max_prefill_batch_size
+                max_tokens = executor.max_prefill_tokens
                 if max_batch is not None or max_tokens is not None:
                     chunks = self._partitioned_prefill_chunks(
                         scheduled, max_batch,
-                        max_requests_per_partition=getattr(self.executor, "max_prefill_requests_per_partition", 1),
-                        max_tokens_per_partition=getattr(self.executor, "max_prefill_tokens_per_partition", None),
+                        max_requests_per_partition=executor.max_prefill_requests_per_partition,
+                        max_tokens_per_partition=executor.max_prefill_tokens_per_partition,
                         max_tokens=max_tokens,
                     )
                     if len(chunks) != 1:
@@ -1974,9 +1952,7 @@ class WorkerProcess:
         if executor is None:
             return
 
-        close = getattr(executor, "close", None)
-        if callable(close):
-            close()
+        executor.close()
 
     @staticmethod
     def _host_constraint_bitmask(
@@ -2125,7 +2101,7 @@ class WorkerProcess:
         return all(
             request.temperature <= 0.0
             or (
-                getattr(self.executor, "supports_device_stochastic_sampling", False)
+                self.executor.supports_device_stochastic_sampling
                 and request.top_p >= 1.0
             )
             for request in requests
@@ -2174,14 +2150,10 @@ def _worker_entry(
         cache_capacity[0] = num_pages
         async_cap_index = 1 + len(groups)
         if len(cache_capacity) > async_cap_index:
-            cache_capacity[async_cap_index] = (
-                1 if bool(getattr(worker.executor, "supports_async_decode_prepare", False)) else 0
-            )
+            cache_capacity[async_cap_index] = 1 if worker.executor.supports_async_decode_prepare else 0
         prefix_cap_index = 2 + len(groups)
         if len(cache_capacity) > prefix_cap_index:
-            cache_capacity[prefix_cap_index] = (
-                1 if bool(getattr(worker.executor, "requires_prefill_prefix_tokens", False)) else 0
-            )
+            cache_capacity[prefix_cap_index] = 1 if worker.executor.requires_prefill_prefix_tokens else 0
         # Model weights, compiled kernels and KV-cache objects are now resident.
         # Freeze them so the GC won't rescan them during decode (avoids
         # multi-ms gen2 pauses landing mid-step). Must happen in this process:

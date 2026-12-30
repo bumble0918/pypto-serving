@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pypto_serving.model.registry import ModelRegistration, read_model_config
+from pypto_serving.serving.sampling.capabilities import SamplingCapabilities
 
 
 def is_glm53_config(config_data: dict[str, object]) -> bool:
@@ -41,4 +42,5 @@ REGISTRATION = ModelRegistration(
     loader_match=_match_loader,
     loader_priority=10,
     tokenizer_target="pypto_serving.model.glm53.encoding:Glm53TokenizerAdapter",
+    sampling_capabilities=SamplingCapabilities(),
 )

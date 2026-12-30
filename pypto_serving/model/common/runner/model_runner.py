@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
@@ -26,6 +27,7 @@ from pypto_serving.config.types import (
     PrefillResult,
     RuntimeConfig,
     RuntimeModel,
+    SamplingParams,
 )
 
 
@@ -39,6 +41,10 @@ class _KvCachePool:
 
 class ModelRunner(ABC):
     """Runtime interface for compiled kernels registered to one model."""
+
+    supports_async_prefill_reclaim: bool = False
+    prefill_tail_requires_reclaim_before_dispatch: bool = False
+    supports_async_decode_reclaim: bool = False
 
     def __init__(self) -> None:
         self._kv_caches: dict[str, _KvCachePool] = {}
@@ -121,6 +127,37 @@ class ModelRunner(ABC):
         device kernels are compiled and cached before the first real request.
         """
         del model  # unused in the default no-op
+
+    def prepared_decode_requires_token(self, prepared: object) -> bool:
+        """Return whether prepared decode dispatch still needs a host token."""
+        del prepared
+        return True
+
+    def dispatch_prepared_decode(
+        self,
+        model: RuntimeModel,
+        batch: DecodeBatch,
+        prepared: object,
+    ) -> object:
+        """Submit device work for a prepared decode snapshot."""
+        raise NotImplementedError(f"{type(self).__name__} does not support split decode dispatch")
+
+    def reclaim_prepared_decode(self, pending: object) -> DecodeResult:
+        """Materialize host output from a completed decode dispatch ticket."""
+        raise NotImplementedError(f"{type(self).__name__} does not support split decode reclaim")
+
+    def finalize_prefill(
+        self,
+        request_ids: Sequence[str],
+        sampled_token_ids: Sequence[int],
+        sampling_params: Sequence[SamplingParams] | None = None,
+    ) -> None:
+        """Optionally seed decode-only state after terminal-prefill sampling."""
+        return None
+
+    def close(self) -> None:
+        """Release runner-owned resources."""
+        return None
 
     @abstractmethod
     def run_prefill(self, model: RuntimeModel, batch: PrefillBatch) -> PrefillResult:

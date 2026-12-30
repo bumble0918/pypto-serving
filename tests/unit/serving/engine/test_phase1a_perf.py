@@ -303,7 +303,9 @@ def test_pipelined_worker_skips_registration_barrier_for_brand_new_request_id():
             if key == "brand_new":
                 brand_new_published.set()
 
-    class _Executor:
+    from pypto_serving.model.common.executor.executor import ModelExecutor
+
+    class _Executor(ModelExecutor):
         supports_async_decode_prepare = True
         supports_async_decode_reclaim = True
         supports_device_decode_embedding = True
@@ -324,6 +326,12 @@ def test_pipelined_worker_skips_registration_barrier_for_brand_new_request_id():
             reclaim_entered.set()
             assert release_reclaim.wait(5)
             return DecodeResult(hidden_states=None, logits=torch.ones(1, 2))
+
+        def run_prefill(self, _model, _batch):
+            raise AssertionError("unexpected serial prefill")
+
+        def run_decode(self, _model, _batch):
+            raise AssertionError("unexpected serial decode")
 
     model = SimpleNamespace(runtime=SimpleNamespace(device="cpu"))
     worker = WorkerProcess.__new__(WorkerProcess)

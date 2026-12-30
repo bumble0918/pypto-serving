@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pypto_serving.model.registry import ModelRegistration, read_model_config
+from pypto_serving.serving.sampling.capabilities import SamplingCapabilities
 
 
 def qwen38_text_config(config_data: dict[str, object]) -> dict[str, object]:
@@ -94,6 +95,7 @@ QWEN38_27B_REGISTRATION = ModelRegistration(
     loader_priority=40,
     # Deliberately None: Qwen3.8 uses TransformersTokenizerAdapter with no tool parser.
     tokenizer_target=None,
+    sampling_capabilities=SamplingCapabilities(),
 )
 
 REGISTRATIONS = (QWEN35_0_8B_REGISTRATION, QWEN38_27B_REGISTRATION)

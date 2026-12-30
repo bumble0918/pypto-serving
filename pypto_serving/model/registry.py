@@ -21,7 +21,10 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pypto_serving.serving.sampling.capabilities import SamplingCapabilities
 
 NON_FAMILY_MODEL_DIRS: frozenset[str] = frozenset({"common"})
 
@@ -46,6 +49,8 @@ class CacheOffloadHook:
     executor_kwarg: str = "cache_offload_factory"
     chain_previous: bool = False
     prefix_cacheable_only: bool = False
+    supports_ssd_offload: bool = False
+    ssd_platforms: tuple[str, ...] = ()
     requires_tp_size_match: bool = False
 
 
@@ -72,9 +77,16 @@ class ModelRegistration:
     parser_id: str | None = None
     parser_target: str | None = None
     parser_supports_tool_calls: bool = False
+    parser_supports_response_format: bool = False
+    parser_constrains_serial_tool_calls: bool = False
+    constraint_format_id: str | None = None
     chat_kwargs_target: str | None = None
     pd_adapter_target: str | None = None
     cache_offload: CacheOffloadHook | None = None
+    supports_host_build_graph: bool = False
+    requires_homogeneous_prefill_decode: bool = False
+    max_batched_tokens_per_partition: int | None = None
+    sampling_capabilities: SamplingCapabilities | Callable[[int], SamplingCapabilities] | None = None
 
 
 def load_symbol(target: str) -> Any:
@@ -120,6 +132,8 @@ def discover_registrations() -> tuple[ModelRegistration, ...]:
                 raise ValueError(f"Duplicate executor_cls registration: {reg.executor_cls!r}")
             executors.add(reg.executor_cls)
         if reg.parser_id is not None:
+            if reg.parser_id in parsers:
+                raise ValueError(f"Duplicate parser_id registration: {reg.parser_id!r}")
             parsers.add(reg.parser_id)
         names.add(reg.name)
 
@@ -159,13 +173,23 @@ def find_serving_registration(family: str, platform: str = "") -> ModelRegistrat
     raise ValueError(f"Unknown model family: {family!r}")
 
 
+def find_registration_by_executor(executor_cls: str | None) -> ModelRegistration | None:
+    """Return the registration declaring ``executor_cls``, if any."""
+    if not executor_cls:
+        return None
+    for reg in discover_registrations():
+        if reg.executor_cls == executor_cls:
+            return reg
+    return None
+
+
 def resolve_executor_cls(executor_cls: str) -> type | None:
     """Lazily resolve the executor class registered for ``executor_cls``."""
-    for reg in discover_registrations():
-        if reg.executor_cls == executor_cls and reg.executor_target is not None:
-            target = load_symbol(reg.executor_target)
-            return target if isinstance(target, type) else target()
-    return None
+    reg = find_registration_by_executor(executor_cls)
+    if reg is None or reg.executor_target is None:
+        return None
+    target = load_symbol(reg.executor_target)
+    return target if isinstance(target, type) else target()
 
 
 def loader_registrations() -> tuple[ModelRegistration, ...]:
@@ -203,6 +227,25 @@ def parser_supports_tool_calls(parser_id: str | None) -> bool:
     """Return whether the registered parser for ``parser_id`` supports tool calls."""
     reg = _find_parser_registration(parser_id)
     return bool(reg is not None and reg.parser_supports_tool_calls)
+
+
+def parser_supports_response_format(parser_id: str | None) -> bool:
+    """Return whether the registered parser template consumes ``response_format``."""
+    reg = _find_parser_registration(parser_id)
+    return bool(reg is not None and reg.parser_supports_response_format)
+
+
+def parser_constrains_serial_tool_calls(parser_id: str | None) -> bool:
+    """Return whether ``parallel_tool_calls=False`` requires structural constraints."""
+    reg = _find_parser_registration(parser_id)
+    return bool(reg is not None and reg.parser_constrains_serial_tool_calls)
+
+
+def is_constraint_format(format_id: str | None) -> bool:
+    """Return whether any registered executor supports constrained generation for ``format_id``."""
+    if not format_id:
+        return False
+    return any(reg.constraint_format_id == format_id for reg in discover_registrations())
 
 
 def resolve_output_parser_factory(parser_id: str) -> Callable[..., Any] | None:

@@ -55,8 +55,16 @@ def test_maintenance_waits_for_reclaim_slot_release_and_result_publication(recla
 
     worker._reclaim_pending_decode = reclaim
     worker._finish_pending_decode_reclaims = lambda _: None
-    worker.executor = SimpleNamespace(eplb_enabled=True, take_ready_eplb_plan=lambda _: object(),
-                                      validate_eplb_plan=lambda *_: None, apply_eplb_plan=apply)
+    worker.executor = SimpleNamespace(
+        eplb_enabled=True,
+        eplb_config=None,
+        take_ready_eplb_plan=lambda _: object(),
+        validate_eplb_plan=lambda *_: None,
+        defer_eplb_plan=lambda *_: None,
+        eplb_plan_is_current=lambda *_: True,
+        apply_eplb_plan=apply,
+        record_eplb_pause=lambda *_: None,
+    )
     queue.put(module._PendingDecodeOutput(cmd=step(1), scheduled=(), pending=object(), buffer_slot=0,
                                          batch=object()))
     output = Thread(target=worker._output_reclaim_loop, args=(queue, slots), daemon=True)
@@ -99,8 +107,16 @@ def test_failed_maintenance_rejects_every_later_compute_command():
     def apply(*_):
         raise RuntimeError("partial weight installation")
 
-    worker.executor = SimpleNamespace(eplb_enabled=True, take_ready_eplb_plan=lambda _: plans.pop(),
-                                      validate_eplb_plan=lambda *_: None, apply_eplb_plan=apply)
+    worker.executor = SimpleNamespace(
+        eplb_enabled=True,
+        eplb_config=None,
+        take_ready_eplb_plan=lambda _: plans.pop(),
+        validate_eplb_plan=lambda *_: None,
+        defer_eplb_plan=lambda *_: None,
+        eplb_plan_is_current=lambda *_: True,
+        apply_eplb_plan=apply,
+        record_eplb_pause=lambda *_: None,
+    )
     worker._execute_step = lambda *args, **kwargs: computed.append(args)
     work, output_work = Queue(), Queue()
     for command in (step(1), step(2), ShutdownCommand()):
@@ -132,8 +148,16 @@ def test_serial_worker_commits_between_reclaimed_steps_and_keeps_failure_fatal(m
         if maintenance_error is not None:
             raise RuntimeError(maintenance_error)
 
-    worker.executor = SimpleNamespace(eplb_enabled=True, take_ready_eplb_plan=lambda _: next(plans),
-                                      validate_eplb_plan=lambda *_: None, apply_eplb_plan=apply)
+    worker.executor = SimpleNamespace(
+        eplb_enabled=True,
+        eplb_config=None,
+        take_ready_eplb_plan=lambda _: next(plans),
+        validate_eplb_plan=lambda *_: None,
+        defer_eplb_plan=lambda *_: None,
+        eplb_plan_is_current=lambda *_: True,
+        apply_eplb_plan=apply,
+        record_eplb_pause=lambda *_: None,
+    )
 
     def execute(command):
         events.append(f"compute-{command.step_id}")

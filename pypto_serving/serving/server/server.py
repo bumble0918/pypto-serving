@@ -26,7 +26,13 @@ import msgspec
 
 from pypto_serving.config.types import GenerateConfig
 from pypto_serving.model.model_family import read_model_config
-from pypto_serving.model.registry import resolve_chat_kwargs_resolver
+from pypto_serving.model.registry import (
+    find_registration_by_executor,
+    is_constraint_format,
+    parser_constrains_serial_tool_calls,
+    parser_supports_response_format,
+    resolve_chat_kwargs_resolver,
+)
 from pypto_serving.serving.constraints import ConstraintSpec
 from pypto_serving.serving.constraints.provider import XGrammarProvider
 from pypto_serving.serving.engine.async_engine import (
@@ -1123,7 +1129,7 @@ class ServingServer:
             kwargs["tools"] = [tool.model_dump(exclude_none=True) for tool in tools]
         parser_id = getattr(self.engine.tokenizer, "output_parser_id", None)
         normalized_rf = _validate_response_format(response_format)
-        if normalized_rf is not None and parser_id == "deepseek_v41":
+        if normalized_rf is not None and parser_supports_response_format(parser_id):
             kwargs["response_format"] = normalized_rf
         kwargs["tokenize"] = False
         kwargs["add_generation_prompt"] = True
@@ -1265,33 +1271,31 @@ class ServingServer:
         needs_tool_constraint = choice != "none" and (
             choice != "auto"
             or any(tool.function.strict for tool in request.tools or ())
-            or (parser_id == "deepseek_v41" and not request.parallel_tool_calls)
+            or (parser_constrains_serial_tool_calls(parser_id) and not request.parallel_tool_calls)
         )
         if response_format is None and not needs_tool_constraint:
             return None
 
-        if parser_spec is None or parser_id not in ("deepseek_v4", "deepseek_v41"):
+        if parser_spec is None or not is_constraint_format(parser_id):
             raise ValueError("the model has no DeepSeek V4 structural-tool format")
 
         engine_config = getattr(self.engine, "config", None)
         executor_cls = getattr(engine_config, "executor_cls", None)
         runtime_cfg = getattr(engine_config, "runtime_config", None)
         num_spec = getattr(runtime_cfg, "num_speculative_tokens", 0) or 0
-
-        if parser_id == "deepseek_v41":
-            if executor_cls not in ("PyptoDeepSeekV41Executor", "PyptoDeepSeekV41A3Executor"):
-                raise ValueError(
-                    "constrained generation on DeepSeek V4.1 requires "
-                    "PyptoDeepSeekV41Executor or PyptoDeepSeekV41A3Executor"
-                )
-            caps = sampling_capabilities(executor_cls, num_spec)
-            if caps.constraint_mode == "none":
-                raise ValueError(
-                    "constrained generation on DeepSeek V4.1 currently requires K0 "
-                    "(num_speculative_tokens=0); K5 device grammar_mask is not yet available"
-                )
-        elif executor_cls != "PyptoDeepSeekV4DSparkExecutor":
-            raise ValueError("constrained tool generation currently requires DeepSeek V4 DSpark")
+        reg = find_registration_by_executor(executor_cls)
+        if reg is None or reg.constraint_format_id != parser_id:
+            raise ValueError(
+                f"constrained generation for format {parser_id!r} is not supported "
+                f"by executor {executor_cls!r}"
+            )
+        caps = sampling_capabilities(executor_cls, num_spec)
+        if caps.constraint_mode == "none":
+            raise ValueError(
+                caps.constraint_unavailable_reason
+                or f"constrained generation for format {parser_id!r} is unavailable "
+                f"for executor {executor_cls!r} with num_speculative_tokens={num_spec}"
+            )
 
         if importlib.util.find_spec("xgrammar") is None:
             raise ValueError("xgrammar is required for constrained generation")

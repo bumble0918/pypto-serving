@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import torch
 
@@ -28,13 +29,33 @@ from pypto_serving.config.types import (
 )
 from pypto_serving.serving.memory.kv_cache import KvCacheManager
 
+if TYPE_CHECKING:
+    from pypto_serving.config.types import EplbConfig
+
 
 class ModelExecutor(ABC):
-    """Backend-neutral interface used by the serving worker to execute generation."""
+    """Backend-neutral interface used by the serving worker to execute generation.
+
+    Standalone model integrations may subclass ``ModelExecutor`` directly
+    without inheriting ``PyptoExecutor`` or ``ModelRunner``: logical KV page
+    allocation, prefix boundaries, and refcounts remain owned by the serving
+    kernel (via ``KVCacheGroupSpec``), while physical tensor layouts, lowering,
+    and deferred device-slot resets remain owned by the executor.
+    """
+
+    requires_prefill_prefix_tokens: bool = False
 
     def __init__(self, kv_cache_manager: KvCacheManager | None = None) -> None:
         """Store the KV cache manager shared with the engine (optional for serving path)."""
         self._kv_cache_manager = kv_cache_manager
+
+    def register_model(self, model_id: str, record: ModelRecord) -> int:
+        """Register and initialize ``model_id`` and return primary KV page capacity."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement register_model")
+
+    def runtime_extensions(self) -> tuple[object, ...]:
+        """Return optional runtime extensions attached to this executor."""
+        return ()
 
     def cache_group_sizes(self, model_id: str) -> dict[str, int]:
         """Report independently planned pools, or use primary-pool scaling."""
@@ -176,8 +197,69 @@ class ModelExecutor(ABC):
         return False
 
     @property
+    def supports_async_terminal_prefill(self) -> bool:
+        """Return whether terminal prefill chunks may use split dispatch/reclaim."""
+        return False
+
+    @property
+    def supports_deferred_prefill_finalize(self) -> bool:
+        """Return whether ``finalize_prefill`` accepts ``defer_device_copy=True``."""
+        return False
+
+    @property
     def prefill_tail_requires_reclaim_before_dispatch(self) -> bool:
         return False
+
+    def can_overlap_decode_join(
+        self,
+        prepared: object,
+        batch: DecodeBatch,
+        registrations: Sequence[object],
+    ) -> bool:
+        """Return whether newly registered requests may join a split decode step."""
+        return False
+
+    def release_finished_requests(self, request_ids: Sequence[str]) -> None:
+        """Release executor-owned state for finished requests after safe drain.
+
+        Logical KV blocks may already be reclaimed on CPU; executors that hold
+        device-resident request slots defer physical reset until safe reuse.
+        """
+        return None
+
+    def close(self) -> None:
+        """Release runtime resources owned by this executor."""
+        return None
+
+    @property
+    def eplb_enabled(self) -> bool:
+        """Return whether online EPLB maintenance is enabled on this executor."""
+        return False
+
+    @property
+    def eplb_config(self) -> EplbConfig | None:
+        """Return EPLB maintenance configuration when enabled."""
+        return None
+
+    def take_ready_eplb_plan(self, model: RuntimeModel) -> object | None:
+        """Return the next ready EPLB plan, if any."""
+        return None
+
+    def defer_eplb_plan(self, model: RuntimeModel, plan: object) -> None:
+        """Defer an EPLB plan when maintenance cannot acquire the drain barrier."""
+        return None
+
+    def eplb_plan_is_current(self, model: RuntimeModel, plan: object) -> bool:
+        """Return whether ``plan`` is still valid immediately before install."""
+        return True
+
+    def apply_eplb_plan(self, model: RuntimeModel, plan: object) -> None:
+        """Install an admitted EPLB plan while execution is quiescent."""
+        return None
+
+    def record_eplb_pause(self, model: RuntimeModel, plan: object, seconds: float) -> None:
+        """Record maintenance pause duration for an installed EPLB plan."""
+        return None
 
     def prepare_prefill(self, model: RuntimeModel, batch: PrefillBatch, *, buffer_slot: int) -> object:
         raise NotImplementedError(f"{type(self).__name__} does not support async prefill preparation")
@@ -240,6 +322,8 @@ class ModelExecutor(ABC):
         request_ids: list[str],
         sampled_token_ids: list[int],
         sampling_params: list[SamplingParams] | None = None,
+        *,
+        defer_device_copy: bool = False,
     ) -> None:
         """Finalize model-specific state after terminal-prefill sampling.
 

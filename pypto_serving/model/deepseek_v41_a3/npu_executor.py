@@ -280,7 +280,16 @@ class DeepSeekV41A3PyptoExecutor(ModelExecutor):
             return True
         return bool(getattr(prepared, "requires_host_token", True))
 
-    def finalize_prefill(self, model, request_ids, token_ids, sampling_params=None) -> None:
+    def finalize_prefill(
+        self,
+        model,
+        request_ids,
+        token_ids,
+        sampling_params=None,
+        *,
+        defer_device_copy: bool = False,
+    ) -> None:
+        del defer_device_copy
         runner = self._runners.get(model.config.model_id)
         if runner is not None:
             runner.finalize_prefill(request_ids, token_ids)

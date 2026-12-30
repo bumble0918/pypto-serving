@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pypto_serving.model.registry import ModelRegistration
+from pypto_serving.serving.sampling.capabilities import SamplingCapabilities
 
 
 def _match_loader(model_path: Path) -> bool:
@@ -38,4 +39,6 @@ REGISTRATION = ModelRegistration(
     parser_id="qwen3",
     parser_target="pypto_serving.model.qwen.tool_parser:create_tool_parser",
     parser_supports_tool_calls=True,
+    supports_host_build_graph=True,
+    sampling_capabilities=SamplingCapabilities(),
 )

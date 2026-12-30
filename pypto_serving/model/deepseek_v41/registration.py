@@ -13,6 +13,23 @@ from __future__ import annotations
 from pathlib import Path
 
 from pypto_serving.model.registry import CacheOffloadHook, ModelRegistration, read_model_config
+from pypto_serving.serving.sampling.capabilities import SamplingCapabilities
+
+
+def _sampling_capabilities(num_speculative_tokens: int) -> SamplingCapabilities:
+    return SamplingCapabilities(
+        honor_min_tokens=num_speculative_tokens == 0,
+        top_p_on_device=True,
+        supports_top_k=False,
+        supports_stochastic_speculation=num_speculative_tokens > 0,
+        constraint_mode="host" if num_speculative_tokens == 0 else "none",
+        constraint_unavailable_reason=(
+            None
+            if num_speculative_tokens == 0
+            else "constrained generation on DeepSeek V4.1 currently requires K0 "
+            "(num_speculative_tokens=0); K5 device grammar_mask is not yet available"
+        ),
+    )
 
 
 def is_deepseek_v41_config(config_data: dict[str, object]) -> bool:
@@ -58,10 +75,19 @@ REGISTRATION = ModelRegistration(
     parser_id="deepseek_v41",
     parser_target="pypto_serving.serving.reasoning.parser:create_deepseek_v41_parser",
     parser_supports_tool_calls=True,
+    parser_supports_response_format=True,
+    parser_constrains_serial_tool_calls=True,
+    constraint_format_id="deepseek_v41",
     chat_kwargs_target="pypto_serving.model.deepseek_v41.encoding:resolve_chat_kwargs",
     pd_adapter_target="pypto_serving.model.deepseek_v41.pd:V41Adapter",
     cache_offload=CacheOffloadHook(
         factory_target="pypto_serving.model.deepseek_v41.cache_offload:V41CacheOffload",
         prefix_cacheable_only=True,
+        supports_ssd_offload=True,
+        ssd_platforms=("a5",),
     ),
+    supports_host_build_graph=True,
+    requires_homogeneous_prefill_decode=True,
+    max_batched_tokens_per_partition=8192,
+    sampling_capabilities=_sampling_capabilities,
 )

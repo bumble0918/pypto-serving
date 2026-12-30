@@ -46,6 +46,7 @@ from pypto_serving.serving.server.ipc import (
     encode_command,
 )
 from pypto_serving.config.types import DecodeResult, StaleDecodeMetadata
+from pypto_serving.model.common.executor.executor import ModelExecutor
 from pypto_serving.serving.server.serving_worker import WorkerProcess
 
 from ..device_sampling_fakes import _FixedSampler, _ImmediateEosExecutor, _model
@@ -250,6 +251,7 @@ def test_worker_uses_executor_packed_prefill_limits():
     worker.model_record = SimpleNamespace(runtime_model=object())
     worker.executor = SimpleNamespace(
         max_prefill_batch_size=8,
+        max_prefill_tokens=None,
         max_prefill_requests_per_partition=2,
         max_prefill_tokens_per_partition=16,
     )
@@ -340,7 +342,7 @@ def test_reregistration_waits_for_older_output_policy_commit():
             if value.temperature == 1.0:
                 published.set()
 
-    class Executor:
+    class Executor(ModelExecutor):
         supports_async_decode_prepare = True
         supports_async_decode_reclaim = True
         supports_device_decode_embedding = True
@@ -360,6 +362,12 @@ def test_reregistration_waits_for_older_output_policy_commit():
             reclaim_entered.set()
             assert release_reclaim.wait(5)
             return DecodeResult(hidden_states=None, logits=torch.ones(1, 2))
+
+        def run_prefill(self, _model, _batch):
+            raise AssertionError("unexpected serial prefill")
+
+        def run_decode(self, _model, _batch):
+            raise AssertionError("unexpected serial decode")
 
     def sample(_logits, params, _request_id):
         temperatures.append(params.temperature)
@@ -421,6 +429,7 @@ def test_reregistered_policy_invalidates_old_accepted_length_before_preparation(
     worker.executor = SimpleNamespace(
         supports_async_decode_prepare=True, supports_async_decode_reclaim=False,
         supports_device_decode_embedding=True, supports_device_sampling=True,
+        eplb_enabled=False,
     )
     worker._req_cache = {"req": NewRequestData("req", [1], 0.0, 1.0, None)}
     worker._last_tokens = {"req": [7]}
@@ -628,7 +637,7 @@ def test_worker_prepares_next_decode_while_prior_device_step_runs(constrained, p
     released: list[str] = []
     committed = []
 
-    class Executor:
+    class Executor(ModelExecutor):
         supports_async_decode_prepare = True
         supports_async_decode_reclaim = True
         supports_device_decode_embedding = True
@@ -684,6 +693,12 @@ def test_worker_prepares_next_decode_while_prior_device_step_runs(constrained, p
         @staticmethod
         def release_finished_requests(request_ids):
             released.extend(request_ids)
+
+        def run_prefill(self, _model, _batch):
+            raise AssertionError("unexpected serial prefill")
+
+        def run_decode(self, _model, _batch):
+            raise AssertionError("unexpected serial decode")
 
     input_queue: Queue = Queue()
     output_queue: Queue = Queue()
@@ -1105,7 +1120,7 @@ def test_mixed_decode_does_not_overwrite_prepared_next_step():
     next_prepared = threading.Event()
     shared_rows = [{}, {}]
 
-    class Executor:
+    class Executor(ModelExecutor):
         supports_async_decode_prepare = True
         supports_async_decode_reclaim = False
         supports_device_decode_embedding = True
@@ -1129,6 +1144,9 @@ def test_mixed_decode_does_not_overwrite_prepared_next_step():
                 hidden_states=None, logits=None,
                 accepted_token_ids=[rows[request_id] for request_id in batch.request_ids],
             )
+
+        def run_prefill(self, _model, _batch):
+            raise AssertionError("unexpected serial prefill")
 
         def run_decode(self, model, batch):
             # The old mixed-command fallback stages into slot zero.
@@ -1230,7 +1248,7 @@ def test_sync_prepared_worker_waits_for_committed_tokens_and_slot_release(monkey
                 assert publish.wait(timeout=5)
             super().put(item)
 
-    class Executor:
+    class Executor(ModelExecutor):
         supports_async_decode_prepare = True
         supports_async_decode_reclaim = False
         supports_device_decode_embedding = True
@@ -1255,6 +1273,12 @@ def test_sync_prepared_worker_waits_for_committed_tokens_and_slot_release(monkey
                 running.set()
                 assert finish.wait(timeout=5)
             return DecodeResult(hidden_states=None, logits=None, accepted_token_ids=[[token + 1]])
+
+        def run_prefill(self, _model, _batch):
+            raise AssertionError("unexpected serial prefill")
+
+        def run_decode(self, _model, _batch):
+            raise AssertionError("unexpected serial decode")
 
     worker = WorkerProcess.__new__(WorkerProcess)
     worker._services = None

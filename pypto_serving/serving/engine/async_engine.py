@@ -32,6 +32,7 @@ import msgspec
 
 from pypto_serving.config.parallel import ParallelConfig
 from pypto_serving.config.types import GenerateConfig, GenerateResult, RuntimeConfig
+from pypto_serving.model.registry import find_registration_by_executor, get_cache_offload_hook
 from pypto_serving.observability import InMemoryStatLogger, IterationStats, SchedulerStats
 from pypto_serving.serving.constraints import ConstraintSpec
 from pypto_serving.serving.engine.detokenizer import (
@@ -343,26 +344,22 @@ class EngineConfig:
         )
 
     def resolve_runtime_config(self) -> RuntimeConfig:
-        """Return runtime settings with executor requirements resolved."""
+        """Return runtime settings with registered executor requirements resolved."""
         runtime = self.runtime_config or RuntimeConfig()
-        if runtime.chip_runtime == "host_build_graph" and self.executor_cls not in {
-            "PyptoQwen14BExecutor", "PyptoDeepSeekV41Executor", "PyptoDeepSeekV4DSparkExecutor",
-        }:
+        reg = find_registration_by_executor(self.executor_cls)
+        if runtime.chip_runtime == "host_build_graph" and (
+            reg is None or not reg.supports_host_build_graph
+        ):
             raise ValueError(f"HBG is unsupported by executor {self.executor_cls}")
-        is_deepseek_v4 = self.executor_cls == "PyptoDeepSeekV4Executor"
-        is_deepseek_v41 = self.executor_cls in (
-            "PyptoDeepSeekV41Executor", "PyptoDeepSeekV41A3Executor",
-        )
-        homogeneous_prefill_decode = (
-            runtime.requires_homogeneous_prefill_decode or is_deepseek_v4 or is_deepseek_v41
+        homogeneous_prefill_decode = runtime.requires_homogeneous_prefill_decode or bool(
+            reg is not None and reg.requires_homogeneous_prefill_decode
         )
         retention_interval = runtime.prefix_cache_retention_interval if self.enable_prefix_cache else 0
         max_num_batched_tokens = runtime.max_num_batched_tokens
         max_num_batched_tokens_per_partition = runtime.max_num_batched_tokens_per_partition
         max_prefill_tokens_per_request = runtime.max_prefill_tokens_per_request
-        if is_deepseek_v41:
-            # Matches deepseek_v41 (8192) / deepseek_v41_a3 w8a8 (8192) without importing torch.
-            v41_capacity = 8192
+        per_partition_cap = reg.max_batched_tokens_per_partition if reg is not None else None
+        if per_partition_cap is not None:
             partitions = (
                 runtime.kv_cache_groups[0].num_partitions
                 if runtime.kv_cache_groups else 1
@@ -370,9 +367,9 @@ class EngineConfig:
             per_partition = (
                 max_num_batched_tokens_per_partition
                 if max_num_batched_tokens_per_partition is not None
-                else min(max_num_batched_tokens, v41_capacity)
+                else min(max_num_batched_tokens, per_partition_cap)
             )
-            max_num_batched_tokens_per_partition = min(per_partition, v41_capacity)
+            max_num_batched_tokens_per_partition = min(per_partition, per_partition_cap)
             max_num_batched_tokens = min(
                 max_num_batched_tokens,
                 max_num_batched_tokens_per_partition * partitions,
@@ -499,18 +496,26 @@ class ReplicaEngineCore:
             raise ValueError("DDR offload capacity must not be negative")
         if runtime.kv_ssd_bytes < 0 or bool(runtime.kv_ssd_bytes) != bool(runtime.kv_ssd_path):
             raise ValueError("SSD offload requires a positive capacity and an SSD path together")
+        offload_hook = get_cache_offload_hook(self.config.executor_cls)
         if runtime.kv_ssd_bytes and (
-            self.config.platform != "a5" or self.config.executor_cls != "PyptoDeepSeekV41Executor"
-            or not self.config.enable_prefix_cache or not runtime.kv_offload_bytes
+            offload_hook is None
+            or not offload_hook.supports_ssd_offload
+            or (offload_hook.ssd_platforms and self.config.platform not in offload_hook.ssd_platforms)
+            or not self.config.enable_prefix_cache
+            or not runtime.kv_offload_bytes
         ):
-            raise ValueError("SSD offload requires A5 V4.1 with DDR offload and prefix caching")
+            raise ValueError(
+                "SSD offload requires a supported executor/platform with DDR offload and prefix caching "
+                f"(got executor={self.config.executor_cls}, platform={self.config.platform!r})"
+            )
         if runtime.kv_offload_bytes:
             from pypto_serving.serving.memory.tiering.integration import Session
             self._cache_tiering = Session(self)
             self.config = self._cache_tiering.configure(self.config)
         self._async_scheduling = self.config.resolve_async_scheduling()
         max_num_scheduled_tokens = self.config.max_num_scheduled_tokens
-        if self.config.executor_cls in ("PyptoDeepSeekV41Executor", "PyptoDeepSeekV41A3Executor"):
+        reg = find_registration_by_executor(self.config.executor_cls)
+        if reg is not None and reg.max_batched_tokens_per_partition is not None:
             max_num_scheduled_tokens = min(max_num_scheduled_tokens, runtime.max_num_batched_tokens)
         scheduler_config = SchedulerConfig(
             max_num_running_reqs=self.config.max_num_running_reqs,

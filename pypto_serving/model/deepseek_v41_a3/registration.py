@@ -15,6 +15,17 @@ from pathlib import Path
 
 from pypto_serving.model.deepseek_v41.registration import is_deepseek_v41_config
 from pypto_serving.model.registry import CacheOffloadHook, ModelRegistration, read_model_config
+from pypto_serving.serving.sampling.capabilities import SamplingCapabilities
+
+
+def _sampling_capabilities(num_speculative_tokens: int) -> SamplingCapabilities:
+    return SamplingCapabilities(
+        honor_min_tokens=num_speculative_tokens == 0,
+        top_p_on_device=True,
+        supports_top_k=False,
+        supports_stochastic_speculation=num_speculative_tokens > 0,
+        constraint_mode="host",
+    )
 
 
 def is_deepseek_v41_a3_checkpoint(model_path: Path) -> bool:
@@ -49,10 +60,14 @@ REGISTRATION = ModelRegistration(
     loader_match=is_deepseek_v41_a3_checkpoint,
     loader_priority=15,
     strict_format_label="a V4.1 checkpoint",
+    constraint_format_id="deepseek_v41",
     pd_adapter_target="pypto_serving.model.deepseek_v41_a3.pd_adapter:DeepSeekV41A3",
     cache_offload=CacheOffloadHook(
         factory_target="pypto_serving.model.deepseek_v41_a3.cache_offload:A3CacheOffload",
         prefix_cacheable_only=True,
         requires_tp_size_match=True,
     ),
+    requires_homogeneous_prefill_decode=True,
+    max_batched_tokens_per_partition=8192,
+    sampling_capabilities=_sampling_capabilities,
 )

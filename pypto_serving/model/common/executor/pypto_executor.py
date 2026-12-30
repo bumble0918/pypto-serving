@@ -85,9 +85,7 @@ class PyptoExecutor(ModelExecutor, ABC):
                 with profile_span("PyptoExecutor.preflight", cat="executor", args={"model_id": model_id}):
                     runner.preflight(record)
             except Exception:
-                close = getattr(runner, "close", None)
-                if callable(close):
-                    close()
+                runner.close()
                 raise
 
             logger.info(
@@ -111,14 +109,16 @@ class PyptoExecutor(ModelExecutor, ABC):
     @property
     def supports_async_prefill_reclaim(self) -> bool:
         return bool(self._runners) and all(
-            bool(getattr(runner, "supports_async_prefill_reclaim", False))
+            bool(runner.supports_async_prefill_reclaim)
             for runner in self._runners.values()
         )
 
     @property
     def prefill_tail_requires_reclaim_before_dispatch(self) -> bool:
-        return any(bool(getattr(runner, "prefill_tail_requires_reclaim_before_dispatch", False))
-                   for runner in self._runners.values())
+        return any(
+            bool(runner.prefill_tail_requires_reclaim_before_dispatch)
+            for runner in self._runners.values()
+        )
 
     def prepare_prefill(self, model: RuntimeModel, batch: PrefillBatch, *, buffer_slot: int) -> object:
         runner = self._runners[model.config.model_id]
@@ -151,17 +151,23 @@ class PyptoExecutor(ModelExecutor, ABC):
         request_ids: list[str],
         sampled_token_ids: list[int],
         sampling_params: list[SamplingParams] | None = None,
+        *,
+        defer_device_copy: bool = False,
     ) -> None:
         """Let a runner seed decode state while still in the prefill stage."""
+        del defer_device_copy
         runner = self._runners[model.config.model_id]
-        finalize = getattr(runner, "finalize_prefill", None)
-        if callable(finalize):
-            with profile_span(
-                "PyptoExecutor.finalize_prefill",
-                cat="executor",
-                args={"model_id": model.config.model_id, "batch_size": len(request_ids)},
-            ):
-                finalize(request_ids, sampled_token_ids, sampling_params)
+        if (
+            "finalize_prefill" not in getattr(runner, "__dict__", {})
+            and getattr(type(runner), "finalize_prefill", None) is ModelRunner.finalize_prefill
+        ):
+            return
+        with profile_span(
+            "PyptoExecutor.finalize_prefill",
+            cat="executor",
+            args={"model_id": model.config.model_id, "batch_size": len(request_ids)},
+        ):
+            runner.finalize_prefill(request_ids, sampled_token_ids, sampling_params)
 
     def run_decode(self, model: RuntimeModel, batch: DecodeBatch) -> DecodeResult:
         """Delegate decode execution to the registered model runner."""
@@ -222,9 +228,7 @@ class PyptoExecutor(ModelExecutor, ABC):
     def supports_async_decode_reclaim(self) -> bool:
         """Return whether every runner exposes independent dispatch/reclaim."""
         return bool(self._runners) and all(
-            bool(getattr(runner, "supports_async_decode_reclaim", False))
-            and callable(getattr(runner, "dispatch_prepared_decode", None))
-            and callable(getattr(runner, "reclaim_prepared_decode", None))
+            bool(runner.supports_async_decode_reclaim)
             for runner in self._runners.values()
         )
 
@@ -236,9 +240,6 @@ class PyptoExecutor(ModelExecutor, ABC):
     ) -> object:
         """Submit only the device phase of a prepared decode."""
         runner = self._runners[model.config.model_id]
-        dispatch = getattr(runner, "dispatch_prepared_decode", None)
-        if not callable(dispatch):
-            return super().dispatch_prepared_decode(model, batch, prepared)
         with profile_span(
             "PyptoExecutor.dispatch_prepared_decode",
             cat="executor",
@@ -246,7 +247,7 @@ class PyptoExecutor(ModelExecutor, ABC):
         ):
             return _PendingRunnerDecode(
                 model_id=model.config.model_id,
-                pending=dispatch(model, batch, prepared),
+                pending=runner.dispatch_prepared_decode(model, batch, prepared),
             )
 
     def reclaim_prepared_decode(self, pending: object) -> DecodeResult:
@@ -254,33 +255,26 @@ class PyptoExecutor(ModelExecutor, ABC):
         if not isinstance(pending, _PendingRunnerDecode):
             return super().reclaim_prepared_decode(pending)
         runner = self._runners[pending.model_id]
-        reclaim = getattr(runner, "reclaim_prepared_decode", None)
-        if not callable(reclaim):
-            return super().reclaim_prepared_decode(pending)
         with profile_span(
             "PyptoExecutor.reclaim_prepared_decode",
             cat="executor",
             args={"model_id": pending.model_id},
         ):
-            return reclaim(pending.pending)
+            return runner.reclaim_prepared_decode(pending.pending)
 
     def prepared_decode_requires_token(self, prepared: object) -> bool:
         """Delegate cold-token dependency detection to the active runner."""
         for runner in self._runners.values():
-            requires = getattr(runner, "prepared_decode_requires_token", None)
-            if callable(requires):
-                return bool(requires(prepared))
+            return bool(runner.prepared_decode_requires_token(prepared))
         return super().prepared_decode_requires_token(prepared)
 
     def close(self) -> None:
         """Release runtime resources held by registered model runners."""
         for model_id, runner in self._runners.items():
-            close = getattr(runner, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:
-                    logger.exception("Failed to close PyPTO runner for model %s", model_id)
+            try:
+                runner.close()
+            except Exception:
+                logger.exception("Failed to close PyPTO runner for model %s", model_id)
 
     @abstractmethod
     def _compile_model(self, model: RuntimeModel) -> object:
