@@ -476,7 +476,7 @@ def test_a3_ordinary_restore_replays_one_private_window(tp):
 @pytest.mark.parametrize('cancelled', [False, True])
 @pytest.mark.parametrize('v41', [False, True], ids=['v4', 'v41'])
 def test_d_reserves_only_after_its_independent_history_restore(cancelled, v41):
-    from pypto_serving.pd.adapter import DeepSeekDSpark
+    from pypto_serving.model.deepseek_dspark.pd_adapter import DeepSeekDSpark
     from pypto_serving.pd.protocol import Binding, Continuation, RequestCancelled
     from tests.unit.pd.test_service import service, warm as warm_history
 

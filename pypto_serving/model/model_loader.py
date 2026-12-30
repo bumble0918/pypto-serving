@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -25,14 +24,7 @@ from pypto_serving.config.types import (
     RuntimeModel,
 )
 
-from .model_family import (
-    detect_model_family,
-    is_deepseek_v4_config,
-    is_deepseek_v41_config,
-    is_glm53_config,
-    qwen38_text_config,
-    read_model_config,
-)
+from .registry import ModelRegistration, load_symbol, loader_registrations
 from .tokenizer import TokenizerAdapter, load_tokenizer
 
 
@@ -318,309 +310,32 @@ class HuggingFaceDirectoryLoader(SafetensorsDirectoryLoader):
         )
 
 
-class DeepSeekV4W8A8DirectoryLoader(SafetensorsDirectoryLoader):
-    """Lazy loader for the local DeepSeekV4 Flash W8A8 checkpoint."""
+class _LazyRegisteredFormatLoader:
+    """Proxy a registered format loader without importing its model module eagerly."""
 
-    format_names = ("deepseek_v4_w8a8", "deepseek-v4-w8a8", "dsv4-w8a8")
+    def __init__(self, registration: ModelRegistration) -> None:
+        self._registration = registration
+        self.format_names = registration.loader_formats
+        self.strict_format_label = registration.strict_format_label
+        self._instance: ModelFormatLoader | None = None
 
-    def _recognises(self, model_path: Path) -> bool:
-        """Require a shard index and a config that names DeepSeekV4.
+    def supports_format(self, model_format: str) -> bool:
+        return model_format.lower() in self.format_names
 
-        Stricter than the Hugging Face loader on purpose: this one only claims a directory it
-        can actually serve, so an unreadable config is a "no" rather than an error — the
-        registry goes on to ask the next loader.
-        """
-        if not (model_path / "model.safetensors.index.json").exists():
-            return False
-        config_data = read_model_config(model_path)
-        return is_deepseek_v4_config(config_data)
+    def can_load(self, model_path: Path) -> bool:
+        if self._registration.loader_match is not None:
+            return self._registration.loader_match(model_path)
+        return self._resolve().can_load(model_path)
 
-    def load(self, request: ModelLoadRequest) -> LoadedModel:
-        """Load tokenizer and metadata without materializing all quantized weights."""
-        model_path = Path(request.model_dir)
-        config_path = model_path / "config.json"
-        index_path = model_path / "model.safetensors.index.json"
-        if not config_path.exists():
-            raise FileNotFoundError(f"Missing config.json in {model_path}")
-        if not index_path.exists():
-            raise FileNotFoundError(f"Missing model.safetensors.index.json in {model_path}")
-
-        config_data = json.loads(config_path.read_text())
-        if not is_deepseek_v4_config(config_data):
-            raise ValueError(f"{model_path} is not a DeepSeekV4 checkpoint")
-        quantization = config_data.get("quantization_config", {})
-        if quantization.get("quant_method") != "compressed-tensors":
-            raise ValueError(
-                "DeepSeekV4 serving requires the W8A8 compressed-tensors checkpoint; "
-                f"got quant_method={quantization.get('quant_method')!r}"
-            )
-
-        trust_remote_code = bool(request.loader_options.get("trust_remote_code", False))
-        tokenizer = load_tokenizer(model_path, trust_remote_code=trust_remote_code)
-        config = _build_deepseek_v4_model_config(request.model_id, config_data, tokenizer)
-        runtime = request.runtime_config or RuntimeConfig(max_seq_len=min(config.max_position_embeddings, 8192))
-        layer_specs = _build_layer_specs(config)
-        weight_map = _load_safetensors_weight_map(model_path)
-        _validate_deepseek_v4_weight_index(weight_map, config_data)
-
-        placeholder = torch.empty(0, config.hidden_size, dtype=torch.bfloat16)
-        runtime_model = RuntimeModel(
-            config=config,
-            runtime=runtime,
-            embed_tokens=placeholder,
-            final_norm_weight=torch.empty(0, dtype=torch.bfloat16),
-            lm_head=placeholder,
-            extra={
-                "family": "deepseek_v4",
-                "checkpoint_format": "w8a8-compressed-tensors",
-                "config_data": config_data,
-                "quantization_config": quantization,
-                "weight_map": weight_map,
-                "model_dir": str(model_path),
-                "compress_ratios": tuple(int(ratio) for ratio in config_data["compress_ratios"]),
-            },
-        )
-
-        return LoadedModel(
-            model_id=request.model_id,
-            model_dir=str(model_path),
-            config=config,
-            tokenizer=tokenizer,
-            layer_specs=layer_specs,
-            runtime_model=runtime_model,
-        )
-
-
-class HybridQwenDirectoryLoader(SafetensorsDirectoryLoader):
-    """Validate hybrid text metadata before staging weights in the executor."""
-
-    family: str
-    index_filename: str
-    checkpoint_format: str
-
-    def _recognises(self, model_path: Path) -> bool:
-        return detect_model_family(read_model_config(model_path)) == self.family
-
-    def _required_weights(self) -> set[str]:
-        raise NotImplementedError
+    def _resolve(self) -> ModelFormatLoader:
+        if self._instance is None:
+            assert self._registration.loader_target is not None
+            loader_cls = load_symbol(self._registration.loader_target)
+            self._instance = loader_cls()
+        return self._instance
 
     def load(self, request: ModelLoadRequest) -> LoadedModel:
-        from pypto_serving.model.qwen3_8_27b.kernel_api import model_config
-
-        model_path = Path(request.model_dir)
-        config_data = read_model_config(model_path)
-        cfg = model_config(self.family)
-        if detect_model_family(config_data) != self.family:
-            raise ValueError(f"{model_path} is not a {cfg.name} checkpoint")
-        index_path = model_path / self.index_filename
-        single_path = model_path / "model.safetensors"
-        if index_path.is_file():
-            weight_map = json.loads(index_path.read_text()).get("weight_map")
-            if not isinstance(weight_map, dict):
-                raise ValueError(f"{index_path} has no weight_map object")
-        elif self.family == "qwen3_5_0_8b" and single_path.is_file():
-            weight_map = _single_safetensors_weight_map(single_path)
-        else:
-            raise FileNotFoundError(f"Missing {self.index_filename} in {model_path}")
-
-        text = qwen38_text_config(config_data)
-        expected = {name: getattr(cfg, name) for name in (
-            "hidden_size", "intermediate_size", "num_hidden_layers", "vocab_size",
-            "num_attention_heads", "num_key_value_heads", "head_dim",
-            "linear_num_value_heads", "linear_num_key_heads", "linear_key_head_dim",
-            "linear_value_head_dim", "linear_conv_kernel_dim", "full_attention_interval",
-        )}
-        mismatch = [
-            f"{name}={text.get(name)!r} (expected {value})"
-            for name, value in expected.items() if text.get(name) != value
-        ]
-        if mismatch:
-            raise ValueError(f"Unsupported {cfg.name} text configuration: " + ", ".join(mismatch))
-
-        fixed_options = {
-            "rms_norm_eps": 1e-6,
-            "partial_rotary_factor": 0.25,
-            "attention_bias": False,
-            "hidden_act": "silu",
-            "tie_word_embeddings": getattr(cfg, "tie_word_embeddings", False),
-        }
-        for name, value in fixed_options.items():
-            if text.get(name, value) != value:
-                raise ValueError(f"Unsupported {cfg.name} {name}: {text[name]!r}; expected {value!r}")
-        layer_types = list(cfg.layer_types)
-        if text.get("layer_types", layer_types) != layer_types:
-            raise ValueError(f"{cfg.name} layer_types must match the hybrid attention layout")
-        rope = text.get("rope_parameters") or text.get("rope_scaling") or {}
-        if not isinstance(rope, dict) or rope.get("rope_type", rope.get("type", "default")) != "default":
-            raise ValueError(f"{cfg.name} supports only default text RoPE")
-        if rope.get("partial_rotary_factor", 0.25) != 0.25:
-            raise ValueError(f"{cfg.name} RoPE partial_rotary_factor must be 0.25")
-        rope_theta = float(rope.get("rope_theta", text.get("rope_theta", 10_000_000.0)))
-        if not math.isfinite(rope_theta) or rope_theta <= 0:
-            raise ValueError(f"{cfg.name} rope_theta must be finite and positive")
-
-        missing = sorted(self._required_weights() - weight_map.keys())
-        if missing:
-            preview = ", ".join(missing[:8])
-            raise KeyError(f"{cfg.name} checkpoint is missing {len(missing)} required tensors: {preview}")
-
-        tokenizer = load_tokenizer(
-            model_path,
-            trust_remote_code=bool(request.loader_options.get("trust_remote_code", False)),
-        )
-        architectures = config_data.get("architectures")
-        architecture = (
-            str(architectures[0]) if isinstance(architectures, list) and architectures
-            else "Qwen3_5ForConditionalGeneration"
-        )
-        config = ModelConfig(
-            model_id=request.model_id,
-            architecture=architecture,
-            vocab_size=int(text["vocab_size"]),
-            hidden_size=int(text["hidden_size"]),
-            intermediate_size=int(text["intermediate_size"]),
-            num_hidden_layers=int(text["num_hidden_layers"]),
-            num_attention_heads=int(text["num_attention_heads"]),
-            num_key_value_heads=int(text["num_key_value_heads"]),
-            head_dim=int(text["head_dim"]),
-            max_position_embeddings=int(text.get("max_position_embeddings", 262144)),
-            rms_norm_eps=float(text.get("rms_norm_eps", 1e-6)),
-            rope_theta=rope_theta,
-            bos_token_id=config_data.get("bos_token_id", tokenizer.bos_token_id),
-            eos_token_id=config_data.get("eos_token_id", tokenizer.eos_token_id),
-            pad_token_id=config_data.get("pad_token_id", tokenizer.pad_token_id),
-            torch_dtype=str(text.get("torch_dtype", "bfloat16")),
-        )
-        runtime = request.runtime_config or RuntimeConfig(max_seq_len=min(config.max_position_embeddings, 8192))
-        placeholder = torch.empty(0, config.hidden_size, dtype=torch.bfloat16)
-        runtime_model = RuntimeModel(
-            config=config,
-            runtime=runtime,
-            embed_tokens=placeholder,
-            final_norm_weight=torch.empty(0, dtype=torch.bfloat16),
-            lm_head=placeholder,
-            extra={
-                "family": self.family,
-                "checkpoint_format": self.checkpoint_format,
-                "config_data": config_data,
-                "weight_map": weight_map,
-                "model_dir": str(model_path),
-            },
-        )
-        return LoadedModel(
-            model_id=request.model_id,
-            model_dir=str(model_path),
-            config=config,
-            tokenizer=tokenizer,
-            layer_specs=_build_layer_specs(config),
-            runtime_model=runtime_model,
-        )
-
-
-class Qwen38W8A8DirectoryLoader(HybridQwenDirectoryLoader):
-    """Eco-Tech Qwen3.8-27B ModelSlim weights."""
-
-    family = "qwen3_8_27b"
-    format_names = ("qwen3_8_w8a8", "qwen3.8-w8a8")
-    index_filename = "quant_model_weights.safetensors.index.json"
-    checkpoint_format = "w8a8-modelslim"
-
-    def _required_weights(self) -> set[str]:
-        from pypto_serving.model.qwen3_8_27b.kernel_api import model_config
-        from pypto_serving.model.qwen3_8_27b.weight_spec import (
-            QWEN38_GLOBAL_RULES,
-            qwen38_layer_weight_names,
-        )
-
-        required = {rule.source for rule in QWEN38_GLOBAL_RULES}
-        for layer_id in range(model_config(self.family).num_hidden_layers):
-            required.update(qwen38_layer_weight_names(layer_id))
-        return required
-
-
-class Qwen35DirectoryLoader(HybridQwenDirectoryLoader):
-    """Qwen3.5-0.8B BF16 weights with tied embeddings, packed by pypto-lib."""
-
-    family = "qwen3_5_0_8b"
-    format_names = ("qwen3_5_0_8b",)
-    index_filename = "model.safetensors.index.json"
-    checkpoint_format = "safetensors"
-
-    def _required_weights(self) -> set[str]:
-        from pypto_serving.model.qwen3_8_27b.kernel_api import load_module, model_config
-
-        return {
-            spec.name for spec in load_module("contract").text_weight_specs(model_config(self.family))
-            if not spec.is_zero_offset and spec.role != "weight_scale" and spec.name != "lm_head.weight"
-        }
-
-
-def _build_deepseek_v4_model_config(
-    model_id: str,
-    config_data: dict,
-    tokenizer: TokenizerAdapter,
-) -> ModelConfig:
-    """Build internal metadata for DeepSeekV4 Flash."""
-    return ModelConfig(
-        model_id=model_id,
-        architecture=str(config_data.get("architectures", ["DeepseekV4ForCausalLM"])[0]),
-        vocab_size=int(config_data["vocab_size"]),
-        hidden_size=int(config_data["hidden_size"]),
-        intermediate_size=int(config_data["moe_intermediate_size"]),
-        num_hidden_layers=int(config_data["num_hidden_layers"]),
-        num_attention_heads=int(config_data["num_attention_heads"]),
-        num_key_value_heads=int(config_data.get("num_key_value_heads", 1)),
-        head_dim=int(config_data["head_dim"]),
-        max_position_embeddings=int(config_data["max_position_embeddings"]),
-        rms_norm_eps=float(config_data["rms_norm_eps"]),
-        rope_theta=float(config_data["rope_theta"]),
-        bos_token_id=config_data.get("bos_token_id", tokenizer.bos_token_id),
-        eos_token_id=config_data.get("eos_token_id", tokenizer.eos_token_id),
-        pad_token_id=config_data.get("pad_token_id", tokenizer.pad_token_id),
-        torch_dtype=str(config_data.get("torch_dtype", "bfloat16")),
-    )
-
-
-def _validate_deepseek_v4_weight_index(weight_map: dict[str, str], config_data: dict) -> None:
-    """Fail early if the W8A8 checkpoint does not expose required tensor names."""
-    required = [
-        "embed.weight",
-        "norm.weight",
-        "head.weight",
-        "layers.0.attn.wq_b.weight",
-        "layers.0.attn.wq_b.scale",
-        "layers.0.attn.wo_b.weight",
-        "layers.0.attn.wo_b.scale",
-        "layers.0.ffn.experts.0.w1.weight",
-        "layers.0.ffn.experts.0.w1.scale",
-    ]
-    missing = [name for name in required if name not in weight_map]
-    if missing:
-        raise KeyError(f"DeepSeekV4 W8A8 checkpoint is missing required tensors: {', '.join(missing)}")
-    ratios = config_data.get("compress_ratios")
-    # One entry per hidden layer plus one per MTP/DSpark draft layer.  The MTP
-    # release ships a single extra entry, the DSpark release three; serving
-    # consumes only the hidden-layer prefix, so anything at least that long
-    # with the final entry present is valid.
-    if not isinstance(ratios, list) or len(ratios) < int(config_data["num_hidden_layers"]) + 1:
-        raise ValueError(
-            "DeepSeekV4 config compress_ratios must include one entry per hidden layer "
-            "plus the draft/final entries"
-        )
-
-
-class Glm53W8A8DirectoryLoader(SafetensorsDirectoryLoader):
-    """Load GLM metadata before executor-owned kernel and weight preparation."""
-
-    format_names = ("glm53_w8a8", "glm53-w8a8")
-
-    def _recognises(self, model_path: Path) -> bool:
-        return is_glm53_config(read_model_config(model_path))
-
-    def load(self, request: ModelLoadRequest) -> LoadedModel:
-        from pypto_serving.model.glm53.weight_loader import load_checkpoint
-
-        return load_checkpoint(request.model_id, request.model_dir, request.runtime_config)
+        return self._resolve().load(request)
 
 
 class ModelLoader:
@@ -628,17 +343,8 @@ class ModelLoader:
 
     def __init__(self, format_loaders: list[ModelFormatLoader] | None = None) -> None:
         """Create a loader registry with optional custom format loaders."""
-        from .deepseek_v41_a3.npu_executor import DeepSeekV41A3DirectoryLoader
-        from .deepseek_v41.npu_executor import DeepSeekV41DirectoryLoader
-
-        self._format_loaders = format_loaders or [
-            Glm53W8A8DirectoryLoader(),
-            DeepSeekV41A3DirectoryLoader(),
-            DeepSeekV41DirectoryLoader(),
-            DeepSeekV4W8A8DirectoryLoader(),
-            Qwen38W8A8DirectoryLoader(),
-            Qwen35DirectoryLoader(),
-            HuggingFaceDirectoryLoader(),
+        self._format_loaders = format_loaders if format_loaders is not None else [
+            _LazyRegisteredFormatLoader(reg) for reg in loader_registrations()
         ]
 
     def register(self, format_loader: ModelFormatLoader) -> None:
@@ -654,14 +360,16 @@ class ModelLoader:
         **loader_options: object,
     ) -> LoadedModel:
         """Load a model directory using an explicit or inferred format."""
-        if model_format is not None and is_deepseek_v41_config(read_model_config(model_dir)):
-            from .deepseek_v41.npu_executor import DeepSeekV41DirectoryLoader
-            from .deepseek_v41_a3.npu_executor import DeepSeekV41A3DirectoryLoader
-
-            a3 = DeepSeekV41A3DirectoryLoader()
-            expected = a3 if a3.can_load(Path(model_dir)) else DeepSeekV41DirectoryLoader()
-            if not expected.supports_format(model_format):
-                raise ValueError(f"a V4.1 checkpoint requires model_format={expected.format_names[0]!r}")
+        if model_format is not None:
+            model_path = Path(model_dir)
+            for loader in self._format_loaders:
+                label = getattr(loader, "strict_format_label", "")
+                if label and loader.can_load(model_path):
+                    if not loader.supports_format(model_format):
+                        raise ValueError(
+                            f"{label} requires model_format={loader.format_names[0]!r}"
+                        )
+                    break
         request = ModelLoadRequest(
             model_id=model_id,
             model_dir=model_dir,

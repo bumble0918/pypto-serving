@@ -32,7 +32,6 @@ from pypto_serving.config.types import (
     RuntimeConfig,
     SamplingParams,
 )
-from pypto_serving.model import model_loader
 from pypto_serving.model import tokenizer as tokenizer_module
 from pypto_serving.model.deepseek import npu_executor, weight_loader
 from pypto_serving.model.deepseek import task_args as task_args_module
@@ -910,8 +909,10 @@ def test_deepseek_compile_attaches_lazy_weight_store_without_opening_shards(
     config["compress_ratios"].extend(extra_draft_ratios)
     config_path.write_text(json.dumps(config))
     kernel_dir = _write_deepseek_kernel_dir(tmp_path, lm_head_tp_size=8)
+    from pypto_serving.model.deepseek import loader as deepseek_loader
+
     monkeypatch.setattr(
-        model_loader,
+        deepseek_loader,
         "load_tokenizer",
         lambda *args, **kwargs: _Tokenizer(),
     )
@@ -979,7 +980,9 @@ def test_deepseek_compile_selects_mtp_programs(
 ):
     model_dir = _write_deepseek_model_dir(tmp_path)
     kernel_dir = _write_deepseek_kernel_dir(tmp_path, lm_head_tp_size=8)
-    monkeypatch.setattr(model_loader, "load_tokenizer", lambda *args, **kwargs: _Tokenizer())
+    from pypto_serving.model.deepseek import loader as deepseek_loader
+
+    monkeypatch.setattr(deepseek_loader, "load_tokenizer", lambda *args, **kwargs: _Tokenizer())
     monkeypatch.setattr(npu_executor, "_find_pypto_lib_deepseek_v4_dir", lambda *args, **kwargs: kernel_dir)
     monkeypatch.setattr(DeepSeekV4WeightStore, "validate_mtp_startup_contract", lambda *args, **kwargs: None)
     loaded = ModelLoader().load(

@@ -156,3 +156,9 @@ class Qwen3ToolParser(TokenReasoningParser):
         self._pending_whitespace = ""
         self._after_tool = False
         return replace(tail, content=content, tool_calls=tuple(self._calls))
+
+
+def create_tool_parser(spec: OutputParserSpec, tokenizer, *, cache=None) -> Qwen3ToolParser:
+    """Create a request-local Qwen3 output parser."""
+    del cache
+    return Qwen3ToolParser(tokenizer, spec)

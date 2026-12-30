@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from pypto_serving.config.types import GenerateConfig
 from pypto_serving.model.deepseek.encoding import encode_messages
-from pypto_serving.model.tokenizer import DeepSeekV4TokenizerAdapter
+from pypto_serving.model.deepseek.encoding import DeepSeekV4TokenizerAdapter
 from pypto_serving.serving.engine.async_engine import AsyncLLMEngine, EngineConfig, ReplicaEngineCore
 from pypto_serving.serving.reasoning.deepseek_v4_tools import TOOL_END, TOOL_START
 from pypto_serving.serving.sched.scheduler import RequestOutput, RequestStatus, SchedulerOutput

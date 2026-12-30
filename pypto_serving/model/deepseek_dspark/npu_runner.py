@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pypto_serving.model.common.runner.task_args import TaskArgs
     from pypto_serving.model.deepseek_dspark.prefill_activation import PrefillActivationUploads
-    from pypto_serving.pd.adapter import _PreparedBootstrapRow
+    from pypto_serving.model.deepseek_dspark.pd_adapter import _PreparedBootstrapRow
 
 import numpy as np
 import torch

@@ -12,7 +12,7 @@
 from dataclasses import replace
 
 from pypto_serving.config.types import PREFILL_CHUNK_SIZE_CHOICES
-from pypto_serving.model.serving_config import ModelServingConfig, ServingOptions
+from pypto_serving.model.serving_config import ModelServingConfig, SelectedModel, ServingOptions
 
 
 def resolve_speculation(
@@ -47,6 +47,28 @@ def cache_layer_config(checkpoint: dict[str, object]) -> tuple[int, list[int] | 
     """Read the checkpoint layer count and compression ratios shared by the V4 variants."""
     ratios = checkpoint.get("compress_ratios")
     return int(checkpoint.get("num_hidden_layers", 43)), ratios if isinstance(ratios, list) else None
+
+
+def select_model(
+    speculative_config: dict[str, object] | None,
+    legacy_tokens: int | None,
+    platform: str = "",
+) -> SelectedModel:
+    """Resolve the DeepSeek V4 AR/MTP or DSpark variant and its draft width."""
+    del platform
+    method, tokens = resolve_speculation(speculative_config, legacy_tokens)
+    if method == "dspark":
+        from pypto_serving.model.deepseek_dspark.serving_config import configure as configure_dspark
+
+        return SelectedModel(configure_dspark, tokens, supports_eplb=True)
+    from pypto_serving.model.deepseek.npu_runner import deepseek_v4_decode_layout
+
+    return SelectedModel(
+        configure,
+        tokens,
+        default_max_requests=deepseek_v4_decode_layout(tokens).decode_batch,
+        supports_moe_offload=tokens == 0,
+    )
 
 
 def configure(options: ServingOptions) -> ModelServingConfig:

@@ -38,12 +38,14 @@ class Session:
     def __init__(self, core):
         self.core = core
         config = core.config
-        self.a3 = config.executor_cls == "PyptoDeepSeekV41A3Executor"
-        self.is_v41 = self.a3 or config.executor_cls == "PyptoDeepSeekV41Executor"
-        if ((not self.is_v41 and config.executor_cls != "PyptoDeepSeekV4DSparkExecutor")
+        from pypto_serving.model.registry import get_cache_offload_hook
+
+        hook = get_cache_offload_hook(config.executor_cls)
+        if (hook is None
                 or config.runtime_config.kv_offload_backend != "simpler"
                 or not config.enable_prefix_cache):
-            raise ValueError("DDR offload requires V4 DSpark or V4.1 prefix caching and the simpler backend")
+            raise ValueError("DDR offload requires a registered offload hook, prefix caching, and the simpler backend")
+        self._offload_hook = hook
         from pypto_serving.serving.utils.native_buffers import check_buffer_exports
         check_buffer_exports()
         capacity = config.runtime_config.kv_offload_bytes // PAGESIZE * PAGESIZE
@@ -65,7 +67,7 @@ class Session:
         self._notified = False
         from .simpler import descriptor_wire
         self.offload_groups = tuple(group for group in config.runtime_config.kv_cache_groups
-                                    if not self.is_v41 or group.prefix_cacheable)
+                                    if not self._offload_hook.prefix_cacheable_only or group.prefix_cacheable)
         self.copy_library, self.batch_bytes = build_copy_library(platform=config.platform, groups=self.offload_groups)
         try:
             self.pool = allocate_pool(capacity)
@@ -79,18 +81,17 @@ class Session:
             self.pool_wire["ssd"] = (self.file_owner.child, config.runtime_config.kv_ssd_path, self.ssd_capacity)
 
     def configure(self, config):
+        from pypto_serving.model.registry import load_symbol
+
         kwargs = dict(config.executor_kwargs)
         options = dict(endpoints=self.owners, metadata=self.metadata, pool=self.pool_wire)
-        if self.a3:
-            from pypto_serving.model.deepseek_v41_a3.cache_offload import A3CacheOffload
-            kwargs["cache_offload_factory"] = partial(A3CacheOffload, **options)
-        elif self.is_v41:
-            from pypto_serving.model.deepseek_v41.cache_offload import V41CacheOffload
-            kwargs["cache_offload_factory"] = partial(V41CacheOffload, **options)
+        hook = self._offload_hook
+        factory = load_symbol(hook.factory_target)
+        if hook.chain_previous:
+            previous = kwargs.get(hook.executor_kwarg)
+            kwargs[hook.executor_kwarg] = partial(factory, previous=previous, **options)
         else:
-            from pypto_serving.model.deepseek_dspark.cache_offload import CacheOffloadExtension
-            previous = kwargs.get("runner_extension_factory")
-            kwargs["runner_extension_factory"] = partial(CacheOffloadExtension, previous=previous, **options)
+            kwargs[hook.executor_kwarg] = partial(factory, **options)
         return replace(config, executor_kwargs=kwargs)
 
     def worker_starting(self):
@@ -103,9 +104,14 @@ class Session:
             self.file_owner.child.close()
         geometry = await asyncio.to_thread(self.metadata.get, timeout=30)
         manager = self.core.kv_cache_manager
-        expected = {group.name for group in self.offload_groups} if self.is_v41 else set(manager.group_names)
+        expected = (
+            {group.name for group in self.offload_groups}
+            if self._offload_hook.prefix_cacheable_only
+            else set(manager.group_names)
+        )
         if (geometry["ranks"] != len(self.owners) or geometry["tp"] <= 0
-                or (self.a3 and geometry["tp"] != self.core.config.executor_kwargs["tp_size"])
+                or (self._offload_hook.requires_tp_size_match
+                    and geometry["tp"] != self.core.config.executor_kwargs["tp_size"])
                 or manager.group_partition_count * geometry["tp"] != len(self.owners)
                 or set(geometry["groups"]) != expected):
             raise RuntimeError("offload worker/cache-manager geometry mismatch")

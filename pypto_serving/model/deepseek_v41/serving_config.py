@@ -20,7 +20,7 @@ from pypto_serving.model.deepseek_v41.topology import (
     MAX_SUPPORTED_REQUESTS_PER_DP,
     _MAX_REQUESTS_PER_DP,
 )
-from pypto_serving.model.serving_config import ModelServingConfig, ServingOptions
+from pypto_serving.model.serving_config import ModelServingConfig, SelectedModel, ServingOptions
 from pypto_serving.serving.utils.env import v41_mock_sim_enabled
 
 
@@ -35,6 +35,25 @@ def resolve_draft_tokens(config: dict[str, object] | None, legacy_tokens: int | 
     if type(tokens) is not int or tokens not in SUPPORTED_DRAFT_WIDTHS:
         raise ValueError("V4.1 DSpark requires num_speculative_tokens from 1 to 7")
     return tokens
+
+
+def select_model(
+    speculative_config: dict[str, object] | None,
+    legacy_tokens: int | None,
+    platform: str = "",
+) -> SelectedModel:
+    """Resolve the DeepSeek V4.1 A5 variant and its draft width."""
+    del platform
+    tokens = resolve_draft_tokens(speculative_config, legacy_tokens)
+    return SelectedModel(
+        configure,
+        tokens,
+        default_token_budget=4096,
+        default_max_requests=16,
+        default_prefill_chunk_threshold=None,
+        default_temperature=1.0,
+        default_chat_max_new_tokens_to_max_len=True,
+    )
 
 
 def configure(options: ServingOptions) -> ModelServingConfig:

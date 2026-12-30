@@ -28,7 +28,7 @@ from pypto_serving.config.types import GenerateConfig, KVCacheGroupSpec, KVCache
 from pypto_serving.serving.engine.async_engine import EngineConfig
 from pypto_serving.pd.maintenance import TransferGate
 from pypto_serving.pd.worker import Progress, ProgressServer, WorkerRuntime, WorkerSettings
-from pypto_serving.pd.adapter import CACHE_COMPONENTS, COMPONENTS, DeepSeekDSpark
+from pypto_serving.model.deepseek_dspark.pd_adapter import CACHE_COMPONENTS, COMPONENTS, DeepSeekDSpark
 from pypto_serving.pd.config import Config, Endpoint
 from pypto_serving.pd.integration import Application, Chunk, Server
 from pypto_serving.pd.planner import Geometry, plan_chunk, rank_mapping

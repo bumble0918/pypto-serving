@@ -10,8 +10,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol, Sequence
+
+
+def parse_thinking_option(value: object, *, field_name: str = "thinking") -> bool:
+    """Normalize boolean or object ``{"type": "enabled"|"disabled"}`` thinking options."""
+    if type(value) is bool:
+        return value
+    if isinstance(value, Mapping):
+        if set(value) != {"type"} or value.get("type") not in ("enabled", "disabled"):
+            raise ValueError(
+                f"{field_name} object must be {{'type': 'enabled'}} or {{'type': 'disabled'}}"
+            )
+        return value["type"] == "enabled"
+    raise ValueError(f"{field_name} must be a boolean or {{'type': 'enabled'|'disabled'}}")
 
 
 @dataclass(frozen=True)
@@ -25,7 +39,9 @@ class OutputParserSpec:
     tool_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.parser_id not in ("deepseek_v4", "deepseek_v41", "qwen3"):
+        from pypto_serving.model.registry import is_registered_parser
+
+        if not is_registered_parser(self.parser_id):
             raise ValueError(f"unsupported output parser {self.parser_id!r}")
         if self.initial_state not in ("content", "reasoning"):
             raise ValueError("output parser initial_state must be content or reasoning")

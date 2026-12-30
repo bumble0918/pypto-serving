@@ -14,7 +14,8 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from pypto_serving.model.model_family import detect_model_family, read_model_config
+from pypto_serving.model.model_family import read_model_config
+from pypto_serving.model.registry import resolve_tokenizer_adapter_cls
 
 
 logger = logging.getLogger(__name__)
@@ -182,86 +183,17 @@ class TransformersTokenizerAdapter(TokenizerAdapter):
         return self.tokenizer.pad_token_id
 
 
-@dataclass
-class DeepSeekV4TokenizerAdapter(TransformersTokenizerAdapter):
-    """Tokenizer adapter for DeepSeek V4's Python-defined chat encoding."""
-
-    def apply_chat_template(self, messages: list[dict[str, object]], **kwargs) -> str:
-        from pypto_serving.model.deepseek.encoding import encode_messages
-
-        thinking = bool(kwargs.get("thinking", False) or kwargs.get("enable_thinking", False))
-        reasoning_effort = kwargs.get("reasoning_effort")
-        if reasoning_effort == "none":
-            thinking = False
-            reasoning_effort = None
-        return encode_messages(
-            messages,
-            thinking=thinking,
-            reasoning_effort=reasoning_effort if isinstance(reasoning_effort, str) else None,
-            tools=kwargs.get("tools"),
-            drop_thinking=kwargs.get("drop_thinking", True),
-        )
-
-    @property
-    def output_parser_id(self) -> str | None:
-        """DeepSeek V4 emits reasoning control tokens understood by Serving."""
-        return "deepseek_v4"
-
-
-@dataclass
-class Glm53TokenizerAdapter(TransformersTokenizerAdapter):
-    """GLM tokenizer with the published generation termination tokens."""
-
-    termination_ids: tuple[int, ...] = ()
-
-    @property
-    def eos_token_ids(self) -> tuple[int, ...]:
-        return self.termination_ids or super().eos_token_ids
-
-
 def load_tokenizer(model_dir: str | Path, *, trust_remote_code: bool = False) -> TokenizerAdapter:
-    """Load a local tokenizer and select any model-specific chat encoding."""
+    """Load a local tokenizer and select any registered model-specific adapter."""
     model_path = Path(model_dir)
     model_config = read_model_config(model_path)
-    family = detect_model_family(model_config)
-    if family == "deepseek_v41":
-        from .deepseek_v41.encoding import DeepSeekV41TokenizerAdapter
-
-        adapter_cls = DeepSeekV41TokenizerAdapter
-    elif family == "deepseek_v4":
-        adapter_cls = DeepSeekV4TokenizerAdapter
-    elif model_config.get("model_type") == "qwen3":
-        from .qwen.encoding import Qwen3TokenizerAdapter
-
-        adapter_cls = Qwen3TokenizerAdapter
-    elif family == "glm53":
-        adapter_cls = Glm53TokenizerAdapter
-    else:
-        # Qwen3.8 (model_type "qwen3_5") lands here deliberately, and needs no adapter of its
-        # own: transformers already aliases the reasoning field Qwen3-14B's adapter renames,
-        # and declaring no output parser is what makes Serving reject a tools request up front.
-        #
-        # Do not route it to Qwen3TokenizerAdapter to "enable" tool calls. Qwen3.8 emits
-        # <tool_call><function=NAME><parameter=KEY>value</parameter></function></tool_call>,
-        # while Qwen3ToolParser hands that body to json.loads, so every call would raise
-        # part-way through a generation that had already been paid for. Qwen3.8's shape is the
-        # one serving/reasoning/deepseek_v4_tools.py parses, so a parser for it belongs beside
-        # that one -- and needs the request's parameter types, which OutputParserSpec does not
-        # carry, because <parameter=KEY> has no inline type tag the way DSML's string= does.
-        adapter_cls = TransformersTokenizerAdapter
+    adapter_cls = resolve_tokenizer_adapter_cls(model_config) or TransformersTokenizerAdapter
     if (model_path / "tokenizer.json").exists():
-        adapter = adapter_cls.from_tokenizer_file(str(model_path))
-    else:
-        adapter = adapter_cls.from_pretrained(
-            str(model_path),
-            trust_remote_code=trust_remote_code,
-        )
-    generation_path = model_path / "generation_config.json"
-    if isinstance(adapter, Glm53TokenizerAdapter) and generation_path.exists():
-        eos = json.loads(generation_path.read_text()).get("eos_token_id")
-        values = eos if isinstance(eos, list) else [] if eos is None else [eos]
-        adapter.termination_ids = tuple(int(value) for value in values)
-    return adapter
+        return adapter_cls.from_tokenizer_file(str(model_path))
+    return adapter_cls.from_pretrained(
+        str(model_path),
+        trust_remote_code=trust_remote_code,
+    )
 
 def _token_content(value: object) -> str | None:
     """Extract a special token string from tokenizer_config JSON."""

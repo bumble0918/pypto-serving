@@ -437,7 +437,9 @@ def test_loader_claims_quantized_index_and_keeps_weights_lazy(tmp_path, monkeypa
         json.dumps({"weight_map": {name: "weights.safetensors" for name in names}})
     )
     tokenizer = SimpleNamespace(bos_token_id=None, eos_token_id=None, pad_token_id=None)
-    monkeypatch.setattr(model_loader, "load_tokenizer", lambda *_args, **_kwargs: tokenizer)
+    from pypto_serving.model.qwen3_8_27b import loader as qwen38_loader
+
+    monkeypatch.setattr(qwen38_loader, "load_tokenizer", lambda *_args, **_kwargs: tokenizer)
     loaded = model_loader.ModelLoader().load("qwen38", str(tmp_path))
     assert loaded.config.head_dim == 256
     assert loaded.config.num_hidden_layers == 64
@@ -1218,7 +1220,9 @@ def test_hybrid_models_keep_independent_layouts(tmp_path, monkeypatch, qwen38_co
         json.dumps({"weight_map": dict.fromkeys(names, "weights.safetensors")})
     )
     tokenizer = SimpleNamespace(bos_token_id=None, eos_token_id=None, pad_token_id=None)
-    monkeypatch.setattr(model_loader, "load_tokenizer", lambda *_args, **_kwargs: tokenizer)
+    from pypto_serving.model.qwen3_8_27b import loader as qwen38_loader
+
+    monkeypatch.setattr(qwen38_loader, "load_tokenizer", lambda *_args, **_kwargs: tokenizer)
     loaded = loader.load("small", str(tmp_path))
     assert loaded.config.hidden_size == 1024
     assert loaded.runtime_model.extra["family"] == "qwen3_5_0_8b"

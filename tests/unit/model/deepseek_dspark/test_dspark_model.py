@@ -200,7 +200,7 @@ def test_empty_cache_geometry_uses_execution_role_even_with_k7_decode_kernel(rol
 
 def test_pd_and_ddr_use_the_same_group_components_and_tensor_names():
     from pypto_serving.model.deepseek_dspark.cache_offload import COMPONENTS
-    from pypto_serving.pd.adapter import CACHE_COMPONENTS, TENSORS
+    from pypto_serving.model.deepseek_dspark.pd_adapter import CACHE_COMPONENTS, TENSORS
     specs = build_dspark_cache_group_specs(43, (0, 0) + (4,) * 21 + (128,) * 20)
     assert {g.name for g in specs} == set(COMPONENTS)
     assert {g: tuple(TENSORS[c.name] for c in CACHE_COMPONENTS if c.group == g)
@@ -351,7 +351,7 @@ def test_packed_prefill_executor_limits_follow_runtime(monkeypatch, tmp_path, ma
 
 @pytest.mark.parametrize("pd,failure", [(False, None), (True, None), (True, "owner"), (True, "compute")])
 def test_pd_communication_initializes_after_owners_before_worker_is_returned(monkeypatch, pd, failure):
-    from pypto_serving.pd.adapter import DSparkExtension
+    from pypto_serving.model.deepseek_dspark.pd_adapter import DSparkExtension
 
     events = []
     def owner_ready():
@@ -397,7 +397,7 @@ def test_pd_communication_initializes_after_owners_before_worker_is_returned(mon
 @pytest.mark.parametrize("length", [129, 655359])
 @pytest.mark.parametrize("tp_size", [1, 4])
 def test_pd_bootstrap_reuses_normal_seed_with_local_generations(monkeypatch, length, tp_size):
-    from pypto_serving.pd.adapter import DSparkExtension
+    from pypto_serving.model.deepseek_dspark.pd_adapter import DSparkExtension
 
     draft_tokens = 5 if tp_size == 1 else 7
     runner = _runner(speculative=True, max_position=128, tp_size=tp_size, draft_tokens=draft_tokens)

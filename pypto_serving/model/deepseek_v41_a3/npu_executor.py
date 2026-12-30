@@ -26,7 +26,7 @@ from pypto_serving.config.types import (
     RuntimeModel,
 )
 from pypto_serving.model.common.executor.executor import ModelExecutor
-from pypto_serving.model.model_family import is_deepseek_v41_config, read_model_config
+from pypto_serving.model.deepseek_v41_a3.registration import is_deepseek_v41_a3_checkpoint
 from pypto_serving.model.model_loader import SafetensorsDirectoryLoader, _build_layer_specs
 from pypto_serving.model.tokenizer import load_tokenizer
 
@@ -41,16 +41,7 @@ class DeepSeekV41A3DirectoryLoader(SafetensorsDirectoryLoader):
     format_names = ("deepseek_v41_a3", "deepseek-v41-a3", "dsv41-a3")
 
     def _recognises(self, model_path: Path) -> bool:
-        config = read_model_config(model_path)
-        if not is_deepseek_v41_config(config):
-            return False
-        quant = config.get("quantization_config", {})
-        kind = quant.get("model_quant_type")
-        if kind is None and quant.get("quant_method") == "ascend":
-            description = model_path / "quant_model_description.json"
-            if description.is_file():
-                kind = json.loads(description.read_text(encoding="utf-8")).get("model_quant_type")
-        return kind == "W8A8_DYNAMIC"
+        return is_deepseek_v41_a3_checkpoint(model_path)
 
     def load(self, request) -> LoadedModel:
         model_path = Path(request.model_dir).resolve()

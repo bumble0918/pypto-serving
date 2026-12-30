@@ -19,7 +19,7 @@ import pytest
 
 from pypto_serving.config.types import KVCacheGroupSpec, KVCacheSpec
 from pypto_serving.pd import hccs_native
-from pypto_serving.pd.adapter import DeepSeekDSpark
+from pypto_serving.model.deepseek_dspark.pd_adapter import DeepSeekDSpark
 from pypto_serving.pd.planner import Geometry, plan_chunk
 from pypto_serving.pd.protocol import Binding, Component, Contract, Placement, digest
 from pypto_serving.pd.transfer import Region, TransferWorker

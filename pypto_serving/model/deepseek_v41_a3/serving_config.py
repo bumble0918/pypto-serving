@@ -12,7 +12,7 @@
 from dataclasses import replace
 
 from pypto_serving.config.types import KVCacheGroupSpec, KVCacheSpec
-from pypto_serving.model.serving_config import ModelServingConfig, ServingOptions
+from pypto_serving.model.serving_config import ModelServingConfig, SelectedModel, ServingOptions
 
 from .cache_pools import C2A_BLOCK_TOKENS, PREFILL_TAIL_PAGES, REPLAY_TOKENS
 from .dspark import DSPARK_SPEC_TOKENS
@@ -33,6 +33,25 @@ def resolve_draft_tokens(config: dict[str, object] | None, legacy_tokens: int | 
     if type(tokens) is not int or tokens <= 0:
         raise ValueError(f"DeepSeek V4.1 A3 DSpark requires num_speculative_tokens={DSPARK_SPEC_TOKENS}")
     return tokens
+
+
+def select_model(
+    speculative_config: dict[str, object] | None,
+    legacy_tokens: int | None,
+    platform: str = "",
+) -> SelectedModel:
+    """Resolve the DeepSeek V4.1 A3 variant and its draft width."""
+    del platform
+    tokens = resolve_draft_tokens(speculative_config, legacy_tokens)
+    return SelectedModel(
+        configure,
+        tokens,
+        default_token_budget=4096,
+        default_max_requests=16,
+        default_prefill_chunk_threshold=None,
+        default_temperature=1.0,
+        default_chat_max_new_tokens_to_max_len=True,
+    )
 
 
 def configure(options: ServingOptions) -> ModelServingConfig:

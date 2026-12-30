@@ -12,6 +12,9 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from pypto_serving.model.tokenizer import TransformersTokenizerAdapter
 
 
 BOS_TOKEN = "<\uff5cbegin\u2581of\u2581sentence\uff5c>"
@@ -214,3 +217,86 @@ def _merge_tool_results(messages: Sequence[Mapping[str, object]]) -> list[dict]:
             merged.append(dict(message))
     flush_results()
     return merged
+
+
+def resolve_chat_kwargs(
+    chat_template_kwargs: Mapping[str, object] | None,
+    *,
+    reasoning_effort: str | int | None = None,
+    thinking: object = None,
+) -> tuple[dict[str, object], bool]:
+    """Normalize DeepSeek V4 chat template thinking flags."""
+    from pypto_serving.serving.reasoning.types import parse_thinking_option
+
+    top_thinking = None if thinking is None else parse_thinking_option(thinking, field_name="thinking")
+    if top_thinking is False and reasoning_effort is not None and reasoning_effort != "none":
+        raise ValueError("thinking=False conflicts with non-none reasoning_effort")
+    if top_thinking is True and reasoning_effort == "none":
+        raise ValueError("thinking=True conflicts with reasoning_effort='none'")
+    if isinstance(reasoning_effort, int):
+        raise ValueError("numeric reasoning_effort is supported only for DeepSeek V4.1")
+
+    kwargs: dict[str, object] = dict(chat_template_kwargs or {})
+    # The V4 template only uses the boolean thinking flags.
+    kwargs.pop("thinking_mode", None)
+    if top_thinking is False or reasoning_effort == "none":
+        kwargs["enable_thinking"] = False
+        kwargs["thinking"] = False
+        kwargs["reasoning_effort"] = "none"
+        return kwargs, False
+    if top_thinking is True:
+        kwargs["enable_thinking"] = True
+        kwargs["thinking"] = True
+        eff = reasoning_effort if reasoning_effort is not None else kwargs.get("reasoning_effort")
+        kwargs["reasoning_effort"] = eff if isinstance(eff, str) and eff != "none" else "high"
+        return kwargs, True
+    if reasoning_effort is None:
+        template_effort = kwargs.get("reasoning_effort")
+        reasoning_effort = template_effort if isinstance(template_effort, str) else "high"
+    if reasoning_effort == "none":
+        kwargs["enable_thinking"] = False
+        kwargs["thinking"] = False
+    elif "thinking" not in kwargs:
+        kwargs.setdefault("enable_thinking", True)
+    kwargs["reasoning_effort"] = reasoning_effort
+    resolved = bool(
+        kwargs.get("thinking", False) or kwargs.get("enable_thinking", False)
+    ) and kwargs.get("reasoning_effort") != "none"
+    return kwargs, resolved
+
+
+@dataclass
+class DeepSeekV4TokenizerAdapter(TransformersTokenizerAdapter):
+    """Tokenizer adapter for DeepSeek V4's Python-defined chat encoding."""
+
+    @staticmethod
+    def resolve_chat_kwargs(
+        chat_template_kwargs: Mapping[str, object] | None,
+        *,
+        reasoning_effort: str | int | None = None,
+        thinking: object = None,
+    ) -> tuple[dict[str, object], bool]:
+        return resolve_chat_kwargs(
+            chat_template_kwargs,
+            reasoning_effort=reasoning_effort,
+            thinking=thinking,
+        )
+
+    def apply_chat_template(self, messages: list[dict[str, object]], **kwargs) -> str:
+        thinking = bool(kwargs.get("thinking", False) or kwargs.get("enable_thinking", False))
+        reasoning_effort = kwargs.get("reasoning_effort")
+        if reasoning_effort == "none":
+            thinking = False
+            reasoning_effort = None
+        return encode_messages(
+            messages,
+            thinking=thinking,
+            reasoning_effort=reasoning_effort if isinstance(reasoning_effort, str) else None,
+            tools=kwargs.get("tools"),
+            drop_thinking=kwargs.get("drop_thinking", True),
+        )
+
+    @property
+    def output_parser_id(self) -> str | None:
+        """DeepSeek V4 emits reasoning control tokens understood by Serving."""
+        return "deepseek_v4"

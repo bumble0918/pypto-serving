@@ -28,7 +28,8 @@ from pypto_serving.config.types import (
     RuntimeModel,
 )
 from pypto_serving.model.common.executor.executor import ModelExecutor
-from pypto_serving.model.model_family import is_deepseek_v41_config, read_model_config
+from pypto_serving.model.deepseek_v41.registration import is_deepseek_v41_config
+from pypto_serving.model.model_family import read_model_config
 from pypto_serving.model.model_loader import SafetensorsDirectoryLoader, _build_layer_specs
 from pypto_serving.model.tokenizer import load_tokenizer
 

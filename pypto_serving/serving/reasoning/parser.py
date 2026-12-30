@@ -25,7 +25,9 @@ from .types import (
 
 def supports_tool_calls(parser_id: str | None) -> bool:
     """Report model parser capabilities before starting a request."""
-    return parser_id in ("deepseek_v4", "deepseek_v41", "qwen3")
+    from pypto_serving.model.registry import parser_supports_tool_calls
+
+    return parser_supports_tool_calls(parser_id)
 
 
 class DeepSeekV4ReasoningParser(TokenReasoningParser):
@@ -79,30 +81,42 @@ class ParserVocabularyCache:
         return self._vocabulary
 
 
+def create_deepseek_v41_parser(
+    spec: OutputParserSpec, tokenizer, *, cache: ParserVocabularyCache | None = None,
+) -> OutputParser:
+    """Create a request-local DeepSeek V4.1 parser."""
+    vocabulary = cache.v41_vocabulary(tokenizer) if cache is not None else None
+    if spec.tool_names:
+        from .deepseek_v4_tools import DeepSeekV41ToolParser
+
+        return DeepSeekV41ToolParser(tokenizer, spec, vocabulary=vocabulary)
+    return DeepSeekV4ReasoningParser(tokenizer, spec, vocabulary=vocabulary)
+
+
+def create_deepseek_v4_parser(
+    spec: OutputParserSpec, tokenizer, *, cache: ParserVocabularyCache | None = None,
+) -> OutputParser:
+    """Create a request-local DeepSeek V4 parser."""
+    del cache
+    if spec.tool_names:
+        from .deepseek_v4_tools import DeepSeekV4ToolParser
+
+        return DeepSeekV4ToolParser(tokenizer, spec)
+    return DeepSeekV4ReasoningParser(tokenizer, spec)
+
+
 def create_output_parser(
     spec: OutputParserSpec | None, tokenizer, *, cache: ParserVocabularyCache | None = None,
 ) -> OutputParser | None:
     """Create one request-local parser from a normalized Serving contract."""
     if spec is None:
         return None
-    if spec.parser_id == "deepseek_v41":
-        vocabulary = cache.v41_vocabulary(tokenizer) if cache is not None else None
-        if spec.tool_names:
-            from .deepseek_v4_tools import DeepSeekV41ToolParser
+    from pypto_serving.model.registry import resolve_output_parser_factory
 
-            return DeepSeekV41ToolParser(tokenizer, spec, vocabulary=vocabulary)
-        return DeepSeekV4ReasoningParser(tokenizer, spec, vocabulary=vocabulary)
-    if spec.parser_id == "deepseek_v4":
-        if spec.tool_names:
-            from .deepseek_v4_tools import DeepSeekV4ToolParser
-
-            return DeepSeekV4ToolParser(tokenizer, spec)
-        return DeepSeekV4ReasoningParser(tokenizer, spec)
-    if spec.parser_id == "qwen3":
-        from pypto_serving.model.qwen.tool_parser import Qwen3ToolParser
-
-        return Qwen3ToolParser(tokenizer, spec)
-    raise ValueError(f"unsupported output parser {spec.parser_id!r}")
+    factory = resolve_output_parser_factory(spec.parser_id)
+    if factory is None:
+        raise ValueError(f"unsupported output parser {spec.parser_id!r}")
+    return factory(spec, tokenizer, cache=cache)
 
 
 __all__ = (

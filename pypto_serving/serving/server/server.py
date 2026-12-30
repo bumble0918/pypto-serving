@@ -25,11 +25,8 @@ from typing import Any, Literal
 import msgspec
 
 from pypto_serving.config.types import GenerateConfig
-from pypto_serving.model.deepseek_v41.encoding import (
-    parse_thinking_option,
-    resolve_chat_kwargs as resolve_v41_chat_kwargs,
-)
 from pypto_serving.model.model_family import read_model_config
+from pypto_serving.model.registry import resolve_chat_kwargs_resolver
 from pypto_serving.serving.constraints import ConstraintSpec
 from pypto_serving.serving.constraints.provider import XGrammarProvider
 from pypto_serving.serving.engine.async_engine import (
@@ -38,6 +35,7 @@ from pypto_serving.serving.engine.async_engine import (
     run_in_tokenize_pool,
 )
 from pypto_serving.serving.reasoning import OutputParserSpec, ToolCallDelta, supports_tool_calls
+from pypto_serving.serving.reasoning.types import parse_thinking_option
 from pypto_serving.serving.sampling.capabilities import sampling_capabilities
 from pypto_serving.tools.profile import (
     get_profiler,
@@ -1145,8 +1143,9 @@ class ServingServer:
                 thinking=thinking,
             )
         parser_id = getattr(self.engine.tokenizer, "output_parser_id", None)
-        if parser_id == "deepseek_v41":
-            return resolve_v41_chat_kwargs(
+        registered_resolver = resolve_chat_kwargs_resolver(parser_id)
+        if callable(registered_resolver):
+            return registered_resolver(
                 chat_template_kwargs,
                 reasoning_effort=reasoning_effort,
                 thinking=thinking,
@@ -1162,35 +1161,6 @@ class ServingServer:
 
         if isinstance(reasoning_effort, int):
             raise ValueError("numeric reasoning_effort is supported only for DeepSeek V4.1")
-
-        deepseek_v4 = parser_id == "deepseek_v4"
-        if deepseek_v4:
-            # The V4 template only uses the boolean thinking flags.
-            kwargs.pop("thinking_mode", None)
-            if top_thinking is False or reasoning_effort == "none":
-                kwargs["enable_thinking"] = False
-                kwargs["thinking"] = False
-                kwargs["reasoning_effort"] = "none"
-                return kwargs, False
-            if top_thinking is True:
-                kwargs["enable_thinking"] = True
-                kwargs["thinking"] = True
-                eff = reasoning_effort if reasoning_effort is not None else kwargs.get("reasoning_effort")
-                kwargs["reasoning_effort"] = eff if isinstance(eff, str) and eff != "none" else "high"
-                return kwargs, True
-            if reasoning_effort is None:
-                template_effort = kwargs.get("reasoning_effort")
-                reasoning_effort = template_effort if isinstance(template_effort, str) else "high"
-            if reasoning_effort == "none":
-                kwargs["enable_thinking"] = False
-                kwargs["thinking"] = False
-            elif "thinking" not in kwargs:
-                kwargs.setdefault("enable_thinking", True)
-            kwargs["reasoning_effort"] = reasoning_effort
-            resolved = bool(
-                kwargs.get("thinking", False) or kwargs.get("enable_thinking", False)
-            ) and kwargs.get("reasoning_effort") != "none"
-            return kwargs, resolved
 
         if top_thinking is False or reasoning_effort == "none":
             kwargs["enable_thinking"] = False

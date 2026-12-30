@@ -17,8 +17,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from pypto_serving.model.tokenizer import TransformersTokenizerAdapter
+from pypto_serving.serving.reasoning.types import parse_thinking_option
 
-from ..model_family import is_deepseek_v41_config
+from .registration import is_deepseek_v41_config
 
 
 # config
@@ -581,19 +582,6 @@ def encode_messages(
             )
             parts.extend((ASSISTANT_TOKEN, THINKING_START_TOKEN if thinking else THINKING_END_TOKEN))
     return "".join(parts)
-
-
-def parse_thinking_option(value: object, *, field_name: str = "thinking") -> bool:
-    """Normalize boolean or OpenAI/DeepSeek object ``{"type": "enabled"|"disabled"}``."""
-    if type(value) is bool:
-        return value
-    if isinstance(value, Mapping):
-        if set(value) != {"type"} or value.get("type") not in ("enabled", "disabled"):
-            raise ValueError(
-                f"{field_name} object must be {{'type': 'enabled'}} or {{'type': 'disabled'}}"
-            )
-        return value["type"] == "enabled"
-    raise ValueError(f"{field_name} must be a boolean or {{'type': 'enabled'|'disabled'}}")
 
 
 # tokenizer

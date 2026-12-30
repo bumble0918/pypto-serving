@@ -18,7 +18,8 @@ import torch
 
 from pypto_serving.config.types import LoadedModel, ModelConfig, RuntimeConfig, RuntimeModel
 from pypto_serving.model.glm53.kernel_api import validate_serving_limits
-from pypto_serving.model.model_family import is_glm53_config, read_model_config
+from pypto_serving.model.glm53.registration import is_glm53_config
+from pypto_serving.model.model_family import read_model_config
 from pypto_serving.model.tokenizer import load_tokenizer
 
 

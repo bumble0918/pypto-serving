@@ -281,45 +281,11 @@ class WorkerProcess:
             return num_pages
 
     def _resolve_executor_cls(self):
-        if self.config.executor_cls == "PyptoDeepSeekV41A3Executor":
-            from pypto_serving.model.deepseek_v41_a3.npu_executor import DeepSeekV41A3PyptoExecutor
-
-            return DeepSeekV41A3PyptoExecutor
-        if self.config.executor_cls == "PyptoDeepSeekV41Executor":
-            from pypto_serving.serving.utils.env import v41_mock_sim_enabled
-
-            if v41_mock_sim_enabled():
-                from pypto_serving.model.deepseek_v41.mock_sim import DeepSeekV41TimedMockExecutor
-
-                return DeepSeekV41TimedMockExecutor
-            from pypto_serving.model.deepseek_v41.npu_executor import DeepSeekV41PyptoExecutor
-
-            return DeepSeekV41PyptoExecutor
-        if self.config.executor_cls == "PyptoQwen14BExecutor":
-            from pypto_serving.model.qwen.npu_executor import Qwen314BPyptoExecutor
-
-            return Qwen314BPyptoExecutor
-        if self.config.executor_cls == "PyptoQwen38Executor":
-            from pypto_serving.model.qwen3_8_27b.npu_executor import Qwen38PyptoExecutor
-
-            return Qwen38PyptoExecutor
-        if self.config.executor_cls == "PyptoDeepSeekV4Executor":
-            from pypto_serving.model.deepseek.npu_executor import DeepSeekV4PyptoExecutor
-
-            return DeepSeekV4PyptoExecutor
-        if self.config.executor_cls == "PyptoDeepSeekV4DSparkExecutor":
-            from pypto_serving.model.deepseek_dspark.npu_executor import (
-                DeepSeekV4DSparkPyptoExecutor,
-            )
-
-            return DeepSeekV4DSparkPyptoExecutor
-        if self.config.executor_cls == "PyptoGlm53Executor":
-            from pypto_serving.model.glm53.npu_executor import Glm53PyptoExecutor
-
-            return Glm53PyptoExecutor
         from pypto_serving.model.common.executor.executor import ModelExecutor
+        from pypto_serving.model.registry import resolve_executor_cls
 
-        return ModelExecutor
+        resolved = resolve_executor_cls(self.config.executor_cls)
+        return resolved if resolved is not None else ModelExecutor
 
     def _configure_pypto_build_dir(self, device_ids: tuple[int, ...]) -> Path | None:
         """Namespace explicitly requested output without disabling JIT reuse by default."""

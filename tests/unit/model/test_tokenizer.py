@@ -13,10 +13,9 @@ import json
 
 import pytest
 
-from pypto_serving.model.deepseek.encoding import encode_messages
+from pypto_serving.model.deepseek.encoding import DeepSeekV4TokenizerAdapter, encode_messages
 from pypto_serving.model.qwen.encoding import Qwen3TokenizerAdapter
 from pypto_serving.model.tokenizer import (
-    DeepSeekV4TokenizerAdapter,
     _load_fast_tokenizer_from_file,
     load_tokenizer,
 )
